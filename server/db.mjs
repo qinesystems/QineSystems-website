@@ -123,29 +123,19 @@ export function initDatabase() {
     // Column already exists
   }
 
-  // Sync primary admin user from environment variables (or seed default if none exists)
-  const adminCount = db.prepare('SELECT COUNT(*) AS count FROM admin_users').get().count;
-  const envEmail = process.env.ADMIN_EMAIL;
-  const envPassword = process.env.ADMIN_PASSWORD;
-  if (envEmail && envPassword) {
-    db.prepare(`
-      INSERT INTO admin_users (id, email, name, role, password_hash)
-      VALUES ('adm-1', ?, 'QineSystems Administrator', 'Super Admin', ?)
-      ON CONFLICT(id) DO UPDATE SET
-        email = excluded.email,
-        password_hash = excluded.password_hash
-    `).run(envEmail.trim(), hashPassword(envPassword));
-  } else if (adminCount === 0) {
-    db.prepare(
-      'INSERT INTO admin_users (id, email, name, role, password_hash) VALUES (?, ?, ?, ?, ?)'
-    ).run(
-      'adm-1',
-      envEmail || 'admin@qinesystems.com',
-      'QineSystems Administrator',
-      'Super Admin',
-      hashPassword(envPassword || 'QineAdmin2026!')
-    );
-  }
+  // Sync primary admin user from environment variables (or default)
+  const targetEmail = (process.env.ADMIN_EMAIL || 'admin@qinesystems.com').trim();
+  const targetPassword = (process.env.ADMIN_PASSWORD || 'QineAdmin2026!').trim();
+  db.prepare(`
+    INSERT INTO admin_users (id, email, name, role, password_hash)
+    VALUES ('adm-1', ?, 'QineSystems Administrator', 'Super Admin', ?)
+    ON CONFLICT(id) DO UPDATE SET
+      email = excluded.email,
+      password_hash = excluded.password_hash
+  `).run(targetEmail, hashPassword(targetPassword));
+  console.log(
+    `Admin account ready: ${targetEmail} (ADMIN_EMAIL set: ${Boolean(process.env.ADMIN_EMAIL)}, ADMIN_PASSWORD set: ${Boolean(process.env.ADMIN_PASSWORD)})`
+  );
 
   // Seed initial certificates if empty
   const certCount = db.prepare('SELECT COUNT(*) AS count FROM certificates').get().count;
