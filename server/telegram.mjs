@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getKv, setKv } from './db.mjs';
 
-const TOKEN = process.env.TELEGRAM_BOT_TOKEN || '9256443982:AAFnRxlwOpjqqJvLtciuSBlsBgMb4LOKRhI';
+const TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 
 export function escapeHtml(str = '') {
   return String(str)
