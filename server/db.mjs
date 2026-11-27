@@ -123,19 +123,27 @@ export function initDatabase() {
     // Column already exists
   }
 
-  // Seed default admin user if none exists
+  // Sync primary admin user from environment variables (or seed default if none exists)
   const adminCount = db.prepare('SELECT COUNT(*) AS count FROM admin_users').get().count;
-  if (adminCount === 0) {
-    const defaultEmail = process.env.ADMIN_EMAIL || 'admin@qinesystems.com';
-    const defaultPassword = process.env.ADMIN_PASSWORD || 'QineAdmin2026!';
+  const envEmail = process.env.ADMIN_EMAIL;
+  const envPassword = process.env.ADMIN_PASSWORD;
+  if (envEmail && envPassword) {
+    db.prepare(`
+      INSERT INTO admin_users (id, email, name, role, password_hash)
+      VALUES ('adm-1', ?, 'QineSystems Administrator', 'Super Admin', ?)
+      ON CONFLICT(id) DO UPDATE SET
+        email = excluded.email,
+        password_hash = excluded.password_hash
+    `).run(envEmail.trim(), hashPassword(envPassword));
+  } else if (adminCount === 0) {
     db.prepare(
       'INSERT INTO admin_users (id, email, name, role, password_hash) VALUES (?, ?, ?, ?, ?)'
     ).run(
       'adm-1',
-      defaultEmail,
+      envEmail || 'admin@qinesystems.com',
       'QineSystems Administrator',
       'Super Admin',
-      hashPassword(defaultPassword)
+      hashPassword(envPassword || 'QineAdmin2026!')
     );
   }
 

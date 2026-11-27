@@ -267,9 +267,6 @@ export const AdminPage: React.FC = () => {
             </button>
           </form>
 
-          <p className="text-[11px] font-mono text-slate-400 text-center">
-            Default dev credentials: admin@qinesystems.com / QineAdmin2026!
-          </p>
         </div>
         </div>
       </div>
