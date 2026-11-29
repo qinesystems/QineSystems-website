@@ -505,6 +505,8 @@ app.get('/api/certificates/signatures', async (_req, res) => {
     await getKv('certificateSignatures', {
       techLeadUrl: '',
       ceoUrl: '',
+      techLeadName: '',
+      ceoName: '',
       techLeadTitle: 'Technical Lead',
       ceoTitle: 'Founder & CEO',
     })
@@ -522,6 +524,8 @@ app.post(
     const current = await getKv('certificateSignatures', {
       techLeadUrl: '',
       ceoUrl: '',
+      techLeadName: '',
+      ceoName: '',
       techLeadTitle: 'Technical Lead',
       ceoTitle: 'Founder & CEO',
     });
@@ -539,6 +543,8 @@ app.post(
     const next = {
       techLeadUrl,
       ceoUrl,
+      techLeadName: req.body?.techLeadName ?? current.techLeadName ?? '',
+      ceoName: req.body?.ceoName ?? current.ceoName ?? '',
       techLeadTitle: req.body?.techLeadTitle || current.techLeadTitle,
       ceoTitle: req.body?.ceoTitle || current.ceoTitle,
     };

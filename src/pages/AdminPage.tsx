@@ -161,6 +161,8 @@ export const AdminPage: React.FC = () => {
   // Certificate Signatures state
   const [techLeadSigFile, setTechLeadSigFile] = useState<File | null>(null);
   const [ceoSigFile, setCeoSigFile] = useState<File | null>(null);
+  const [techLeadName, setTechLeadName] = useState('');
+  const [ceoName, setCeoName] = useState('');
   const [techLeadTitle, setTechLeadTitle] = useState('Technical Lead');
   const [ceoTitle, setCeoTitle] = useState('Founder & CEO');
 
@@ -764,6 +766,8 @@ export const AdminPage: React.FC = () => {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   const form = new FormData();
+                  form.append('techLeadName', techLeadName);
+                  form.append('ceoName', ceoName);
                   form.append('techLeadTitle', techLeadTitle);
                   form.append('ceoTitle', ceoTitle);
                   if (techLeadSigFile) form.append('techLead', techLeadSigFile);
@@ -776,19 +780,25 @@ export const AdminPage: React.FC = () => {
                   if (res.ok) {
                     setTechLeadSigFile(null);
                     setCeoSigFile(null);
-                    notify('Official certificate signatures updated!');
+                    notify('Official certificate signatures & names updated!');
                   }
                 }}
                 className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3"
               >
                 <h3 className="font-display text-base font-bold text-slate-900">
-                  Official Certificate Signatures
+                  Official Certificate Signatures &amp; Names
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Upload transparent PNG images of your exact Technical Lead and Founder &amp;
-                  CEO signatures.
+                  Set the Technical Lead and Founder &amp; CEO names, titles, and signature images.
                 </p>
                 <div className="space-y-2">
+                  <input
+                    type="text"
+                    value={techLeadName}
+                    onChange={(e) => setTechLeadName(e.target.value)}
+                    placeholder="Technical Lead Full Name"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
                   <input
                     type="text"
                     value={techLeadTitle}
@@ -803,7 +813,14 @@ export const AdminPage: React.FC = () => {
                     className="w-full text-xs text-slate-600"
                   />
                 </div>
-                <div className="space-y-2 pt-1">
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <input
+                    type="text"
+                    value={ceoName}
+                    onChange={(e) => setCeoName(e.target.value)}
+                    placeholder="Founder & CEO Full Name"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
                   <input
                     type="text"
                     value={ceoTitle}

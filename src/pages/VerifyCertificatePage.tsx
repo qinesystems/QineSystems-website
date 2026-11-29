@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
+import { toPng } from 'html-to-image';
+import { jsPDF } from 'jspdf';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -9,15 +11,69 @@ import {
   Award,
   ArrowLeft,
   Printer,
+  Download,
   Code2,
   Monitor,
   GitBranch,
   Terminal,
   Rocket,
+  Database,
+  Shield,
+  Cpu,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Logo } from '../components/Logo';
 import type { CertificateRecord } from '../data/academy';
+
+const CERT_W = 1120;
+const CERT_H = 790;
+
+function getCourseSkills(courseTitle: string) {
+  const t = courseTitle.toLowerCase();
+  if (t.includes('frontend')) {
+    return [
+      { icon: Code2, label: 'Web Development Skills' },
+      { icon: Monitor, label: 'Modern Web Design' },
+      { icon: GitBranch, label: 'Version Control with Git & GitHub' },
+      { icon: Terminal, label: 'JavaScript Programming' },
+      { icon: Rocket, label: 'Problem Solving & Project Delivery' },
+    ];
+  }
+  if (t.includes('backend') || t.includes('sql') || t.includes('database')) {
+    return [
+      { icon: Terminal, label: 'Server-Side Engineering' },
+      { icon: Database, label: 'SQL & Data Modeling' },
+      { icon: Shield, label: 'API Auth & Security' },
+      { icon: GitBranch, label: 'Version Control & Testing' },
+      { icon: Rocket, label: 'Production API Deployment' },
+    ];
+  }
+  if (t.includes('python') || t.includes('ai') || t.includes('machine learning')) {
+    return [
+      { icon: Terminal, label: 'Python Programming' },
+      { icon: Cpu, label: 'Applied AI & Modeling' },
+      { icon: Database, label: 'Data Pipelines & Analysis' },
+      { icon: GitBranch, label: 'Version Control & Testing' },
+      { icon: Rocket, label: 'Real-World Project Delivery' },
+    ];
+  }
+  if (t.includes('cyber')) {
+    return [
+      { icon: Shield, label: 'Security Fundamentals' },
+      { icon: Terminal, label: 'Linux & Network Defense' },
+      { icon: Code2, label: 'Web App Hardening' },
+      { icon: Cpu, label: 'Threat Analysis' },
+      { icon: Rocket, label: 'Authorized Lab Practice' },
+    ];
+  }
+  return [
+    { icon: Code2, label: 'Software Engineering' },
+    { icon: Monitor, label: 'Structured Architecture' },
+    { icon: GitBranch, label: 'Git & Collaboration' },
+    { icon: Terminal, label: 'Practical Problem Solving' },
+    { icon: Rocket, label: 'Capstone Project Delivery' },
+  ];
+}
 
 const SignatureImage: React.FC<{ src: string; alt: string }> = ({ src, alt }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -38,7 +94,6 @@ const SignatureImage: React.FC<{ src: string; alt: string }> = ({ src, alt }) =>
         const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const d = imgData.data;
 
-        // Detect background luminance from top-left corner pixel
         const bgLum = 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
         const isDarkBg = d[3] > 20 && bgLum < 80;
 
@@ -50,7 +105,6 @@ const SignatureImage: React.FC<{ src: string; alt: string }> = ({ src, alt }) =>
           if (a === 0) continue;
 
           if (isDarkBg) {
-            // Dark/black background: remove near-black pixels, turn colored/light ink crisp white
             const intensity = Math.max(r, g, b);
             if (intensity < 30) {
               d[i + 3] = 0;
@@ -61,7 +115,6 @@ const SignatureImage: React.FC<{ src: string; alt: string }> = ({ src, alt }) =>
               d[i + 3] = Math.min(a, Math.min(255, Math.round((intensity - 25) * 1.6)));
             }
           } else {
-            // Light/white background: remove bright pixels, turn dark ink crisp white
             const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
             if (luminance > 205) {
               d[i + 3] = 0;
@@ -109,23 +162,46 @@ export const VerifyCertificatePage: React.FC = () => {
   const [searchedId, setSearchedId] = useState(searchParams.get('id') || '');
   const [matched, setMatched] = useState<CertificateRecord | null | undefined>(undefined);
   const [loading, setLoading] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [signatures, setSignatures] = useState<{
     techLeadUrl: string;
     ceoUrl: string;
+    techLeadName: string;
+    ceoName: string;
     techLeadTitle: string;
     ceoTitle: string;
   }>({
     techLeadUrl: '',
     ceoUrl: '',
+    techLeadName: '',
+    ceoName: '',
     techLeadTitle: 'Technical Lead',
     ceoTitle: 'Founder & CEO',
   });
+
+  // Responsive fixed-ratio scaling
+  const containerRef = useRef<HTMLDivElement>(null);
+  const certRef = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(1);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const updateScale = () => {
+      const w = el.clientWidth;
+      setScale(Math.min(1, w / CERT_W));
+    };
+    updateScale();
+    const observer = new ResizeObserver(updateScale);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [matched]);
 
   useEffect(() => {
     fetch('/api/certificates/signatures')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data) setSignatures(data);
+        if (data) setSignatures((prev) => ({ ...prev, ...data }));
       })
       .catch(() => {});
   }, []);
@@ -145,7 +221,6 @@ export const VerifyCertificatePage: React.FC = () => {
         } else if (res.status === 404) {
           setMatched(null);
         } else {
-          // Fallback to local state if API unreachable
           const local = certificates.find(
             (c) => c.certificateId.toLowerCase() === trimmed.toLowerCase()
           );
@@ -186,26 +261,226 @@ export const VerifyCertificatePage: React.FC = () => {
       ? `${window.location.origin}/verify-certificate?id=${encodeURIComponent(matched.certificateId)}`
       : '';
 
+  const handleDownloadPdf = async () => {
+    if (!certRef.current || !matched) return;
+    setDownloading(true);
+    try {
+      const dataUrl = await toPng(certRef.current, {
+        width: CERT_W,
+        height: CERT_H,
+        pixelRatio: 2,
+        cacheBust: true,
+        style: {
+          transform: 'scale(1)',
+          transformOrigin: 'top left',
+        },
+      });
+
+      const pdf = new jsPDF({
+        orientation: 'landscape',
+        unit: 'pt',
+        format: 'a4',
+      });
+
+      const page1W = pdf.internal.pageSize.getWidth(); // 841.89 pt
+      const page1H = pdf.internal.pageSize.getHeight(); // 595.28 pt
+      const margin = 18;
+      const maxImgW = page1W - margin * 2;
+      const maxImgH = page1H - margin * 2;
+      const certRatio = CERT_W / CERT_H;
+      let drawW = maxImgW;
+      let drawH = drawW / certRatio;
+      if (drawH > maxImgH) {
+        drawH = maxImgH;
+        drawW = drawH * certRatio;
+      }
+      const drawX = (page1W - drawW) / 2;
+      const drawY = (page1H - drawH) / 2;
+
+      // Page 1: Exact Official Certificate (A4 Landscape, comfortable fit)
+      pdf.setFillColor(248, 250, 252);
+      pdf.rect(0, 0, page1W, page1H, 'F');
+      pdf.addImage(dataUrl, 'PNG', drawX, drawY, drawW, drawH);
+
+      // Page 2: Distinct White-Paper Official Credential Summary (A4 Portrait)
+      pdf.addPage('a4', 'portrait');
+      const p2W = pdf.internal.pageSize.getWidth(); // 595.28 pt
+      const p2H = pdf.internal.pageSize.getHeight(); // 841.89 pt
+      const padX = 48;
+
+      // Clean white background
+      pdf.setFillColor(255, 255, 255);
+      pdf.rect(0, 0, p2W, p2H, 'F');
+
+      // Navy letterhead banner
+      pdf.setFillColor(9, 13, 22);
+      pdf.rect(0, 0, p2W, 108, 'F');
+      pdf.setFillColor(217, 159, 41);
+      pdf.rect(0, 108, p2W, 3, 'F');
+
+      pdf.setTextColor(255, 255, 255);
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(20);
+      pdf.text('QineSystems Academy', padX, 50);
+
+      pdf.setTextColor(245, 196, 81);
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(11);
+      pdf.text('Official Credential Summary & Verification Record', padX, 74);
+
+      // Credential Metadata Card
+      const cardY = 140;
+      const cardH = 148;
+      pdf.setFillColor(248, 250, 252);
+      pdf.setDrawColor(226, 232, 240);
+      pdf.setLineWidth(1);
+      pdf.roundedRect(padX, cardY, p2W - padX * 2, cardH, 8, 8, 'FD');
+
+      const col1X = padX + 20;
+      const col2X = padX + 265;
+      const rows = [
+        ['RECIPIENT', matched.studentName, 'CERTIFICATE ID', matched.certificateId],
+        ['PROGRAM / COURSE', matched.courseTitle, 'ISSUE DATE', matched.issueDate],
+        ['CREDENTIAL TYPE', matched.certificateType, 'ISSUING BODY', 'QineSystems Academy'],
+      ];
+      rows.forEach(([l1, v1, l2, v2], idx) => {
+        const y = cardY + 28 + idx * 44;
+        pdf.setTextColor(100, 116, 139);
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(8);
+        pdf.text(l1, col1X, y);
+        pdf.text(l2, col2X, y);
+
+        pdf.setTextColor(15, 23, 42);
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(10.5);
+        pdf.text(v1, col1X, y + 15);
+        pdf.text(v2, col2X, y + 15);
+      });
+
+      // Description Section
+      let cursorY = cardY + cardH + 38;
+      pdf.setTextColor(15, 23, 42);
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(14);
+      pdf.text('Credential Description & Assessment Standards', padX, cursorY);
+
+      cursorY += 10;
+      pdf.setDrawColor(226, 232, 240);
+      pdf.line(padX, cursorY, p2W - padX, cursorY);
+
+      cursorY += 22;
+      pdf.setTextColor(51, 65, 85);
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(11);
+      const descriptionText =
+        `This credential certifies that ${matched.studentName} has successfully completed the ` +
+        `structured, instructor-led ${matched.courseTitle} program at QineSystems Academy. The recipient ` +
+        `demonstrated practical engineering proficiency through live technical sessions, hands-on ` +
+        `assignments, version-controlled workflows, and a final capstone project evaluated against ` +
+        `QineSystems Academy industry standards.`;
+      const splitDesc = pdf.splitTextToSize(descriptionText, p2W - padX * 2);
+      pdf.text(splitDesc, padX, cursorY, { lineHeightFactor: 1.55 });
+      cursorY += splitDesc.length * 17 + 16;
+
+      // Key Competencies Covered
+      pdf.setTextColor(15, 23, 42);
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(12);
+      pdf.text('Core Competencies Demonstrated', padX, cursorY);
+      cursorY += 20;
+
+      pdf.setTextColor(51, 65, 85);
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(10.5);
+      getCourseSkills(matched.courseTitle).forEach((skill) => {
+        pdf.text(`•  ${skill.label}`, padX + 8, cursorY);
+        cursorY += 18;
+      });
+
+      // Authorized Signatories
+      cursorY += 16;
+      const techLabel = signatures.techLeadName
+        ? `${signatures.techLeadName} — ${signatures.techLeadTitle}`
+        : signatures.techLeadTitle;
+      const ceoLabel = signatures.ceoName
+        ? `${signatures.ceoName} — ${signatures.ceoTitle}`
+        : signatures.ceoTitle;
+      pdf.setTextColor(100, 116, 139);
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(9.5);
+      pdf.text('AUTHORIZED SIGNATORIES', padX, cursorY);
+      cursorY += 16;
+      pdf.setTextColor(15, 23, 42);
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(10.5);
+      pdf.text(`${techLabel}   |   ${ceoLabel}`, padX, cursorY);
+
+      // Clickable Verify Button at the end of the description
+      cursorY += 34;
+      const btnX = padX;
+      const btnY = cursorY;
+      const btnW = 240;
+      const btnH = 40;
+      pdf.setFillColor(9, 13, 22);
+      pdf.roundedRect(btnX, btnY, btnW, btnH, 6, 6, 'F');
+      pdf.setTextColor(245, 196, 81);
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(11.5);
+      pdf.text('Verify This Certificate Online ->', btnX + 20, btnY + 24);
+      pdf.link(btnX, btnY, btnW, btnH, { url: verifyUrl });
+
+      // Direct verification URL below button
+      pdf.setTextColor(100, 116, 139);
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(9);
+      pdf.text(`Verification URL: ${verifyUrl}`, padX, btnY + 60);
+
+      // Footer
+      pdf.setDrawColor(226, 232, 240);
+      pdf.line(padX, p2H - 54, p2W - padX, p2H - 54);
+      pdf.setTextColor(148, 163, 184);
+      pdf.setFontSize(8.5);
+      pdf.text(
+        'Issued by QineSystems Academy · Official Digital Credential Record',
+        padX,
+        p2H - 36
+      );
+
+      pdf.save(`${matched.certificateId}-QineSystems-Certificate.pdf`);
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const skills = matched ? getCourseSkills(matched.courseTitle) : [];
+
   return (
     <div className="bg-slate-50 min-h-screen">
-      {/* Header */}
-      <section className="bg-[#090D16] text-white py-14 sm:py-18 relative overflow-hidden">
+      {/* Header (spacious & uncluttered, hidden when printing) */}
+      <section className="bg-[#090D16] text-white py-12 sm:py-16 relative overflow-hidden print:hidden">
         <div className="absolute inset-0 bg-tech-grid opacity-50" />
-        <div className="relative mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
-          <Link
-            to="/academy"
-            className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-400 hover:text-cyan-300 mb-5"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" /> Back to QineSystems Academy
-          </Link>
-          <Logo variant="dark" division="Academy · Verification" />
-          <h1 className="mt-4 font-display text-3xl sm:text-4xl font-bold tracking-tight">
-            Verify a Certificate
-          </h1>
-          <p className="mt-2 text-sm sm:text-base text-slate-300">
-            Confirm the authenticity of official certificates issued by QineSystems Academy.
-            Enter a Certificate ID or scan a certificate QR code.
-          </p>
+        <div className="relative mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 pb-6">
+            <Logo variant="dark" division="Verification" />
+            <Link
+              to="/academy"
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900/80 px-4 py-2 text-xs font-medium text-slate-300 hover:border-cyan-400 hover:text-white transition-colors"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to QineSystems Academy
+            </Link>
+          </div>
+
+          <div className="mt-8 space-y-2">
+            <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight">
+              Verify a Certificate
+            </h1>
+            <p className="text-sm sm:text-base text-slate-300 max-w-2xl">
+              Confirm the authenticity of official certificates issued by QineSystems Academy.
+              Enter a Certificate ID or scan a certificate QR code.
+            </p>
+          </div>
 
           <form onSubmit={handleVerify} className="mt-7 flex flex-col sm:flex-row gap-3">
             <div className="relative flex-1">
@@ -248,7 +523,7 @@ export const VerifyCertificatePage: React.FC = () => {
       </section>
 
       {/* Verification Output */}
-      <section className="mx-auto max-w-4xl px-4 py-12 sm:px-6 lg:px-8">
+      <section className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
         {loading ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-slate-500 text-sm">
             Verifying certificate record...
@@ -269,7 +544,7 @@ export const VerifyCertificatePage: React.FC = () => {
               Please check for typos or contact QineSystems Academy for assistance.
             </p>
             <Link
-              to="/academy?tab=contact"
+              to="/contact"
               className="inline-block rounded-lg bg-amber-800 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700"
             >
               Contact QineSystems Academy
@@ -288,19 +563,31 @@ export const VerifyCertificatePage: React.FC = () => {
           </div>
         ) : (
           <div className="space-y-8">
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 sm:p-8">
+            {/* Valid Verification Summary (hidden when printing) */}
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 sm:p-8 print:hidden">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-2.5 text-emerald-800 font-display text-xl font-bold">
                   <ShieldCheck className="h-6 w-6" />
                   <span>VERIFICATION STATUS: VALID</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 cursor-pointer print:hidden"
-                >
-                  <Printer className="h-3.5 w-3.5" /> Print Record
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDownloadPdf}
+                    disabled={downloading}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-600 cursor-pointer disabled:opacity-60"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {downloading ? 'Generating PDF...' : 'Download Certificate (PDF)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                  >
+                    <Printer className="h-3.5 w-3.5" /> Print
+                  </button>
+                </div>
               </div>
 
               <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
@@ -320,9 +607,7 @@ export const VerifyCertificatePage: React.FC = () => {
                 </div>
                 <div className="rounded-xl bg-white p-4 border border-emerald-100">
                   <p className="text-xs font-mono text-slate-500">Issuing Organization</p>
-                  <p className="font-semibold text-slate-900 mt-1">
-                    {matched.issuingOrganization}
-                  </p>
+                  <p className="font-semibold text-slate-900 mt-1">QineSystems Academy</p>
                 </div>
                 <div className="rounded-xl bg-white p-4 border border-emerald-100">
                   <p className="text-xs font-mono text-slate-500">Issue Date</p>
@@ -337,171 +622,181 @@ export const VerifyCertificatePage: React.FC = () => {
               </div>
             </div>
 
-            {/* Official QineSystems Academy Black & Gold Certificate */}
-            <div className="rounded-3xl border-2 border-amber-500/70 bg-gradient-to-br from-[#050914] via-[#0B1328] to-[#050914] p-7 sm:p-12 text-white shadow-2xl relative overflow-hidden">
-              {/* Subtle Gold Corner Accents & Border Frame */}
-              <div className="pointer-events-none absolute inset-3 rounded-2xl border border-amber-400/25" />
-              <div className="pointer-events-none absolute -top-24 -right-24 h-64 w-64 rounded-full bg-amber-500/10 blur-3xl" />
-              <div className="pointer-events-none absolute -bottom-24 -left-24 h-64 w-64 rounded-full bg-amber-500/10 blur-3xl" />
+            {/* Fixed-Ratio Scaled Certificate Container */}
+            <div ref={containerRef} className="w-full flex justify-center">
+              <div
+                style={{
+                  width: CERT_W * scale,
+                  height: CERT_H * scale,
+                }}
+                className="relative"
+              >
+                <div
+                  ref={certRef}
+                  style={{
+                    width: CERT_W,
+                    height: CERT_H,
+                    transform: `scale(${scale})`,
+                    transformOrigin: 'top left',
+                  }}
+                  className="rounded-3xl border-2 border-amber-500/80 bg-gradient-to-br from-[#050914] via-[#0B1328] to-[#050914] p-12 text-white shadow-2xl relative overflow-hidden flex flex-col justify-between"
+                >
+                  {/* Subtle Gold Inner Frame & Glows */}
+                  <div className="pointer-events-none absolute inset-4 rounded-2xl border border-amber-400/25" />
+                  <div className="pointer-events-none absolute -top-24 -right-24 h-64 w-64 rounded-full bg-amber-500/10 blur-3xl" />
+                  <div className="pointer-events-none absolute -bottom-24 -left-24 h-64 w-64 rounded-full bg-amber-500/10 blur-3xl" />
 
-              <div className="relative space-y-7">
-                {/* Top Header: Logo + Certified Seal */}
-                <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-                  <div className="flex items-center gap-3.5">
-                    <div className="h-14 w-14 overflow-hidden rounded-2xl border border-amber-400/40 bg-black shadow-lg">
-                      <img
-                        src="/images/qinesystems-logo.png"
-                        alt="QineSystems Emblem"
-                        className="h-full w-full object-cover"
-                      />
-                    </div>
-                    <div>
-                      <p className="font-display text-2xl font-bold tracking-tight text-white">
-                        QineSystems{' '}
-                        <span className="text-amber-400">Academy</span>
-                      </p>
-                      <p className="text-xs italic tracking-widest text-slate-300">
-                        Learn · Build · Grow
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Gold Certified Seal */}
-                  <div className="flex h-20 w-20 flex-col items-center justify-center rounded-full border-2 border-amber-400 bg-gradient-to-b from-amber-300 via-amber-500 to-amber-700 text-slate-950 shadow-lg shrink-0">
-                    <Award className="h-6 w-6 text-slate-950" />
-                    <span className="text-[9px] font-bold uppercase tracking-wider mt-0.5">
-                      QineSystems
-                    </span>
-                    <span className="text-[8px] font-mono font-bold uppercase">
-                      CERTIFIED
-                    </span>
-                  </div>
-                </div>
-
-                {/* Title & Recipient */}
-                <div className="text-center space-y-3 pt-2">
-                  <p className="font-display text-xl sm:text-3xl font-bold tracking-[0.18em] text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-amber-200 uppercase">
-                    {matched.certificateType === 'Certificate of Completion'
-                      ? 'CERTIFICATE OF COMPLETION'
-                      : matched.certificateType}
-                  </p>
-                  <div className="mx-auto h-px w-48 bg-gradient-to-r from-transparent via-amber-400/70 to-transparent" />
-                  <p className="text-xs sm:text-sm italic text-slate-300 pt-1">
-                    This is to certify that
-                  </p>
-                  <h2 className="font-display text-3xl sm:text-5xl font-bold italic text-amber-300 tracking-wide">
-                    {matched.studentName}
-                  </h2>
-                  <p className="text-xs sm:text-sm text-slate-300">
-                    has successfully completed the QineSystems Academy course
-                  </p>
-
-                  {/* Gold Course Banner */}
-                  <div className="mx-auto max-w-xl rounded-xl bg-gradient-to-r from-amber-500 via-amber-300 to-amber-500 px-6 py-3 text-slate-950 shadow-lg">
-                    <p className="font-display text-lg sm:text-2xl font-bold">
-                      {matched.courseTitle}
-                    </p>
-                    {matched.courseTitle.toLowerCase().includes('frontend') && (
-                      <p className="text-xs font-semibold tracking-wide text-slate-900">
-                        (HTML · CSS · JavaScript · Git &amp; GitHub)
-                      </p>
-                    )}
-                  </div>
-
-                  <p className="text-xs sm:text-sm italic text-slate-300 max-w-xl mx-auto pt-1">
-                    and has demonstrated the required knowledge and practical skills
-                    through assignments and a final project.
-                  </p>
-                </div>
-
-                {/* 5 Skill Highlights */}
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 border-y border-amber-400/20 py-4 text-center text-[11px] text-slate-300">
-                  {[
-                    { icon: Code2, label: 'Web Development Skills' },
-                    { icon: Monitor, label: 'Modern Web Design' },
-                    { icon: GitBranch, label: 'Version Control with Git & GitHub' },
-                    { icon: Terminal, label: 'JavaScript Programming' },
-                    { icon: Rocket, label: 'Problem Solving & Project Delivery' },
-                  ].map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <div key={item.label} className="flex flex-col items-center gap-1.5">
-                        <Icon className="h-4 w-4 text-amber-400" />
-                        <span className="leading-tight">{item.label}</span>
+                  {/* Top Header */}
+                  <div className="relative flex items-center justify-between">
+                    <div className="flex items-center gap-4">
+                      <div className="h-16 w-16 overflow-hidden rounded-2xl border border-amber-400/40 bg-black shadow-lg">
+                        <img
+                          src="/images/qinesystems-logo.png"
+                          alt="QineSystems Emblem"
+                          className="h-full w-full object-cover"
+                        />
                       </div>
-                    );
-                  })}
-                </div>
+                      <div>
+                        <p className="font-display text-3xl font-bold tracking-tight text-white">
+                          Qine<span className="text-amber-400">Systems</span>
+                        </p>
+                        <p className="text-xs italic tracking-[0.22em] text-slate-300 mt-0.5">
+                          Learn · Build · Grow
+                        </p>
+                      </div>
+                    </div>
 
-                {/* Bottom Footer: Signatures, Issue Date/ID, QR Code */}
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-end pt-2">
-                  {/* Technical Lead Signature */}
-                  <div className="sm:col-span-3 text-center space-y-1">
-                    <div className="h-12 flex items-end justify-center">
-                      {signatures.techLeadUrl ? (
-                        <SignatureImage
-                          src={signatures.techLeadUrl}
-                          alt="Technical Lead Signature"
-                        />
-                      ) : (
-                        <span className="text-xs italic text-slate-400">
-                          [Upload Signature in Admin]
-                        </span>
+                    <div className="flex h-24 w-24 flex-col items-center justify-center rounded-full border-2 border-amber-400 bg-gradient-to-b from-amber-300 via-amber-500 to-amber-700 text-slate-950 shadow-lg shrink-0">
+                      <Award className="h-7 w-7 text-slate-950" />
+                      <span className="text-[10px] font-bold uppercase tracking-wider mt-0.5">
+                        QineSystems
+                      </span>
+                      <span className="text-[9px] font-mono font-bold uppercase">
+                        CERTIFIED
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Center Body */}
+                  <div className="relative text-center space-y-3">
+                    <p className="font-display text-3xl font-bold tracking-[0.2em] text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-amber-200 uppercase">
+                      {matched.certificateType === 'Certificate of Completion'
+                        ? 'CERTIFICATE OF COMPLETION'
+                        : matched.certificateType}
+                    </p>
+                    <div className="mx-auto h-px w-64 bg-gradient-to-r from-transparent via-amber-400/70 to-transparent" />
+                    <p className="text-sm italic text-slate-300 pt-1">
+                      This is to certify that
+                    </p>
+                    <h2 className="font-display text-5xl font-bold italic text-amber-300 tracking-wide">
+                      {matched.studentName}
+                    </h2>
+                    <p className="text-sm text-slate-300">
+                      has successfully completed the QineSystems course
+                    </p>
+
+                    <div className="mx-auto max-w-xl rounded-xl bg-gradient-to-r from-amber-500 via-amber-300 to-amber-500 px-8 py-3 text-slate-950 shadow-lg">
+                      <p className="font-display text-2xl font-bold">
+                        {matched.courseTitle}
+                      </p>
+                      {matched.courseTitle.toLowerCase().includes('frontend') && (
+                        <p className="text-xs font-semibold tracking-wide text-slate-900">
+                          (HTML · CSS · JavaScript · Git &amp; GitHub)
+                        </p>
                       )}
                     </div>
-                    <div className="border-t border-amber-400/50 pt-1.5">
-                      <p className="text-xs font-semibold text-white">
-                        {signatures.techLeadTitle}
-                      </p>
-                      <p className="text-[11px] text-amber-300/80">
-                        {matched.issuingOrganization}
-                      </p>
-                    </div>
-                  </div>
 
-                  {/* Center Date & ID */}
-                  <div className="sm:col-span-4 text-center space-y-1 text-xs">
-                    <p className="text-slate-300">
-                      Issued on:{' '}
-                      <span className="font-semibold text-white">{matched.issueDate}</span>
-                    </p>
-                    <p className="font-mono text-amber-300">
-                      Certificate ID: {matched.certificateId}
+                    <p className="text-sm italic text-slate-300 max-w-2xl mx-auto pt-1">
+                      and has demonstrated the required knowledge and practical skills
+                      through assignments and a final project.
                     </p>
                   </div>
 
-                  {/* Founder & CEO Signature */}
-                  <div className="sm:col-span-3 text-center space-y-1">
-                    <div className="h-12 flex items-end justify-center">
-                      {signatures.ceoUrl ? (
-                        <SignatureImage
-                          src={signatures.ceoUrl}
-                          alt="Founder & CEO Signature"
-                        />
-                      ) : (
-                        <span className="text-xs italic text-slate-400">
-                          [Upload Signature in Admin]
-                        </span>
-                      )}
-                    </div>
-                    <div className="border-t border-amber-400/50 pt-1.5">
-                      <p className="text-xs font-semibold text-white">
-                        {signatures.ceoTitle}
-                      </p>
-                      <p className="text-[11px] text-amber-300/80">
-                        {matched.issuingOrganization}
-                      </p>
-                    </div>
+                  {/* 5 Course-Specific Skill Badges */}
+                  <div className="relative grid grid-cols-5 gap-4 border-y border-amber-400/20 py-4 text-center text-xs text-slate-300">
+                    {skills.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <div key={item.label} className="flex flex-col items-center gap-1.5">
+                          <Icon className="h-4 w-4 text-amber-400" />
+                          <span className="leading-tight">{item.label}</span>
+                        </div>
+                      );
+                    })}
                   </div>
 
-                  {/* QR Code */}
-                  <div className="sm:col-span-2 flex flex-col items-center sm:items-end gap-1">
-                    <div className="rounded-lg bg-white p-1.5 shadow">
-                      <QRCodeSVG value={verifyUrl} size={68} />
+                  {/* Bottom Signatures, Metadata & QR Code */}
+                  <div className="relative grid grid-cols-12 gap-6 items-end">
+                    <div className="col-span-3 text-center space-y-1">
+                      <div className="h-12 flex items-end justify-center">
+                        {signatures.techLeadUrl ? (
+                          <SignatureImage
+                            src={signatures.techLeadUrl}
+                            alt="Technical Lead Signature"
+                          />
+                        ) : (
+                          <span className="text-xs italic text-slate-400">
+                            [Upload Signature in Admin]
+                          </span>
+                        )}
+                      </div>
+                      <div className="border-t border-amber-400/50 pt-1.5">
+                        {signatures.techLeadName && (
+                          <p className="text-xs font-bold text-white">
+                            {signatures.techLeadName}
+                          </p>
+                        )}
+                        <p className="text-[11px] font-medium text-slate-200">
+                          {signatures.techLeadTitle}
+                        </p>
+                        <p className="text-[10px] text-amber-300/80">QineSystems</p>
+                      </div>
                     </div>
-                    <p className="text-[9px] font-mono text-slate-400 text-center sm:text-right">
-                      Verify this certificate
-                    </p>
+
+                    <div className="col-span-4 text-center space-y-1 text-xs">
+                      <p className="text-slate-300">
+                        Issued on:{' '}
+                        <span className="font-semibold text-white">{matched.issueDate}</span>
+                      </p>
+                      <p className="font-mono text-amber-300">
+                        Certificate ID: {matched.certificateId}
+                      </p>
+                    </div>
+
+                    <div className="col-span-3 text-center space-y-1">
+                      <div className="h-12 flex items-end justify-center">
+                        {signatures.ceoUrl ? (
+                          <SignatureImage
+                            src={signatures.ceoUrl}
+                            alt="Founder & CEO Signature"
+                          />
+                        ) : (
+                          <span className="text-xs italic text-slate-400">
+                            [Upload Signature in Admin]
+                          </span>
+                        )}
+                      </div>
+                      <div className="border-t border-amber-400/50 pt-1.5">
+                        {signatures.ceoName && (
+                          <p className="text-xs font-bold text-white">
+                            {signatures.ceoName}
+                          </p>
+                        )}
+                        <p className="text-[11px] font-medium text-slate-200">
+                          {signatures.ceoTitle}
+                        </p>
+                        <p className="text-[10px] text-amber-300/80">QineSystems</p>
+                      </div>
+                    </div>
+
+                    <div className="col-span-2 flex flex-col items-end gap-1">
+                      <div className="rounded-lg bg-white p-1.5 shadow">
+                        <QRCodeSVG value={verifyUrl} size={68} />
+                      </div>
+                      <p className="text-[9px] font-mono text-slate-400 text-right">
+                        Verify this certificate
+                      </p>
+                    </div>
                   </div>
                 </div>
               </div>
