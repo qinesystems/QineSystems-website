@@ -112,6 +112,14 @@ export const AcademyPage: React.FC = () => {
   const [regSubmitting, setRegSubmitting] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
   const [copiedRef, setCopiedRef] = useState(false);
+  const [inlineWlSubmitting, setInlineWlSubmitting] = useState(false);
+  const [inlineWlConfirmed, setInlineWlConfirmed] = useState(false);
+  const [inlineWlError, setInlineWlError] = useState<string | null>(null);
+
+  const selectedRegCourse = useMemo(
+    () => courses.find((c) => c.id === regCourseId) || openCourses[0] || courses[0] || null,
+    [courses, regCourseId, openCourses]
+  );
 
   // Application Status & Payment Receipt Tracker
   const activePaymentMethods = useMemo(
@@ -261,6 +269,32 @@ export const AcademyPage: React.FC = () => {
       );
     } finally {
       setRegSubmitting(false);
+    }
+  };
+
+  const handleInlineWaitlistSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedRegCourse) return;
+    setInlineWlSubmitting(true);
+    setInlineWlError(null);
+    try {
+      await addWaitlistEntry({
+        courseId: selectedRegCourse.id,
+        courseTitle: selectedRegCourse.title,
+        fullName: wlName,
+        email: wlEmail,
+        phone: wlPhone || undefined,
+      });
+      setInlineWlConfirmed(true);
+      setWlName('');
+      setWlEmail('');
+      setWlPhone('');
+    } catch (err) {
+      setInlineWlError(
+        err instanceof Error ? err.message : 'Could not join waitlist right now. Please try again.'
+      );
+    } finally {
+      setInlineWlSubmitting(false);
     }
   };
 
@@ -1769,49 +1803,181 @@ export const AcademyPage: React.FC = () => {
                     </button>
                   </div>
                 ) : (
-                  <form onSubmit={handleRegistrationSubmit} className="space-y-5">
-                    {regError && (
-                      <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
-                        <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                        <span>{regError}</span>
-                      </div>
-                    )}
-
-                    {/* Interactive Course Cards */}
+                  <div className="space-y-5">
+                    {/* Unified Course Selector (Active + Upcoming) */}
                     <div>
-                      <label className="block text-xs font-mono uppercase text-slate-500 mb-2">
-                        Choose an Open Course
+                      <label className="block text-xs font-mono uppercase text-slate-500 mb-1.5">
+                        Select Course (Active &amp; Upcoming)
                       </label>
-                      <div className="grid grid-cols-1 gap-2.5">
-                        {openCourses.map((c) => {
-                          const selected = regCourseId === c.id;
-                          return (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => setRegCourseId(c.id)}
-                              className={`text-left rounded-2xl border p-4 transition-all cursor-pointer ${
-                                selected
-                                  ? 'border-blue-600 bg-blue-50/60 ring-2 ring-blue-100'
-                                  : 'border-slate-200 bg-white hover:border-slate-300'
-                              }`}
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-display font-bold text-slate-900 text-sm sm:text-base">
-                                  {c.title}
-                                </span>
-                                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
-                                  {c.price}
-                                </span>
-                              </div>
-                              <p className="mt-1 text-xs text-slate-600">
-                                {c.duration} · {c.format} · {c.cohortName}
-                              </p>
-                            </button>
-                          );
-                        })}
-                      </div>
+                      <select
+                        value={selectedRegCourse?.id || ''}
+                        onChange={(e) => {
+                          setRegCourseId(e.target.value);
+                          setRegError(null);
+                          setInlineWlConfirmed(false);
+                          setInlineWlError(null);
+                        }}
+                        className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-900 focus:border-blue-500 focus:outline-none"
+                      >
+                        {courses.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.title} ({c.duration} · {c.price}) —{' '}
+                            {c.enrollmentStatus === 'Registration Open'
+                              ? 'Registration Open'
+                              : 'Upcoming (Waitlist)'}
+                          </option>
+                        ))}
+                      </select>
+
+                      {selectedRegCourse && (
+                        <div
+                          className={`mt-3 rounded-2xl border p-4 ${
+                            selectedRegCourse.enrollmentStatus === 'Registration Open'
+                              ? 'border-blue-200 bg-blue-50/50'
+                              : 'border-amber-200 bg-amber-50/60'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-display font-bold text-slate-900 text-sm sm:text-base">
+                              {selectedRegCourse.title}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                  selectedRegCourse.enrollmentStatus === 'Registration Open'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {selectedRegCourse.enrollmentStatus === 'Registration Open'
+                                  ? 'Registration Open'
+                                  : 'Upcoming'}
+                              </span>
+                              <span className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-[11px] font-semibold text-slate-800">
+                                {selectedRegCourse.price}
+                              </span>
+                            </div>
+                          </div>
+                          <p className="mt-1 text-xs text-slate-600">
+                            {selectedRegCourse.duration} · {selectedRegCourse.format} ·{' '}
+                            {selectedRegCourse.cohortName}
+                          </p>
+                        </div>
+                      )}
                     </div>
+
+                    {selectedRegCourse &&
+                    selectedRegCourse.enrollmentStatus !== 'Registration Open' ? (
+                      /* Upcoming Course -> Inline Waitlist Registration Form */
+                      <div className="space-y-4 border-t border-slate-200 pt-5">
+                        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 space-y-1">
+                          <p className="font-semibold text-sm flex items-center gap-1.5">
+                            <Bell className="h-4 w-4 text-amber-700" />
+                            Upcoming Course — Join the Priority Waitlist
+                          </p>
+                          <p>
+                            <strong>{selectedRegCourse.title}</strong> is currently upcoming.
+                            Register for the waitlist below and we&apos;ll notify you as soon as
+                            enrollment opens.
+                          </p>
+                        </div>
+
+                        {inlineWlConfirmed ? (
+                          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 space-y-2 text-xs text-emerald-900">
+                            <p className="font-semibold text-sm flex items-center gap-1.5 text-emerald-800">
+                              <CheckCircle2 className="h-4 w-4" />
+                              You&apos;re on the Waitlist!
+                            </p>
+                            <p>
+                              We&apos;ve added you to the priority waitlist for{' '}
+                              <strong>{selectedRegCourse.title}</strong>. You&apos;ll be notified
+                              first when seats open.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setInlineWlConfirmed(false)}
+                              className="mt-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600 cursor-pointer"
+                            >
+                              Add Another Person
+                            </button>
+                          </div>
+                        ) : (
+                          <form onSubmit={handleInlineWaitlistSubmit} className="space-y-4">
+                            {inlineWlError && (
+                              <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+                                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                                <span>{inlineWlError}</span>
+                              </div>
+                            )}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                              <div>
+                                <label className="block text-[11px] font-mono uppercase text-slate-500 mb-1">
+                                  Full Name *
+                                </label>
+                                <input
+                                  type="text"
+                                  required
+                                  value={wlName}
+                                  onChange={(e) => setWlName(e.target.value)}
+                                  placeholder="e.g. Abebe Bikila"
+                                  className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-mono uppercase text-slate-500 mb-1">
+                                  Email Address *
+                                </label>
+                                <input
+                                  type="email"
+                                  required
+                                  value={wlEmail}
+                                  onChange={(e) => setWlEmail(e.target.value)}
+                                  placeholder="you@example.com"
+                                  className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
+                                />
+                              </div>
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-mono uppercase text-slate-500 mb-1">
+                                Phone Number (Optional)
+                              </label>
+                              <input
+                                type="tel"
+                                value={wlPhone}
+                                onChange={(e) => setWlPhone(e.target.value)}
+                                placeholder="+251 9XX XXX XXX"
+                                className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
+                              />
+                            </div>
+                            <button
+                              type="submit"
+                              disabled={inlineWlSubmitting}
+                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 px-6 py-3.5 text-sm font-semibold text-white hover:bg-amber-500 cursor-pointer disabled:opacity-60 transition-colors"
+                            >
+                              {inlineWlSubmitting ? (
+                                <>
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                  Joining Waitlist...
+                                </>
+                              ) : (
+                                <>
+                                  <Bell className="h-4 w-4" />
+                                  Register for Waitlist
+                                </>
+                              )}
+                            </button>
+                          </form>
+                        )}
+                      </div>
+                    ) : (
+                      /* Active Course -> Full Application Form */
+                      <form onSubmit={handleRegistrationSubmit} className="space-y-5">
+                        {regError && (
+                          <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+                            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                            <span>{regError}</span>
+                          </div>
+                        )}
 
                     {/* Essential Personal Info */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1942,7 +2108,9 @@ export const AcademyPage: React.FC = () => {
                         'Submit Professional Application'
                       )}
                     </button>
-                  </form>
+                      </form>
+                    )}
+                  </div>
                 )}
               </div>
 

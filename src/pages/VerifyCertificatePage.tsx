@@ -790,7 +790,7 @@ export const VerifyCertificatePage: React.FC = () => {
                     </div>
 
                     <div className="col-span-2 flex flex-col items-end gap-1">
-                      <div className="rounded-lg bg-white p-1.5 shadow">
+                      <div className="keep-light rounded-lg bg-white p-1.5 shadow">
                         <QRCodeSVG value={verifyUrl} size={68} />
                       </div>
                       <p className="text-[9px] font-mono text-slate-400 text-right">

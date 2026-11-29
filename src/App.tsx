@@ -31,8 +31,13 @@ const AppShell: React.FC = () => {
   const { pathname } = useLocation();
   const isAdminRoute = pathname.startsWith('/admin');
 
+  useEffect(() => {
+    const saved = localStorage.getItem('qinesys_theme');
+    document.documentElement.classList.toggle('dark', saved === 'dark');
+  }, []);
+
   return (
-    <div className="flex min-h-screen flex-col bg-white text-slate-900">
+    <div className="flex min-h-screen flex-col bg-white text-slate-900 transition-colors">
       {!isAdminRoute && <Navbar />}
       {!isAdminRoute && <SearchModal />}
       <main className="flex-1">

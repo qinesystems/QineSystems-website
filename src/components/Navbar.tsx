@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { NavLink, Link, useLocation } from 'react-router-dom';
-import { Menu, X, Search } from 'lucide-react';
+import { Menu, X, Search, Sun, Moon } from 'lucide-react';
 import { Logo } from './Logo';
 import { useStore } from '../context/StoreContext';
 
@@ -17,8 +17,20 @@ const NAV_ITEMS = [
 
 export const Navbar: React.FC = () => {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [isDark, setIsDark] = useState(
+    () => typeof window !== 'undefined' && localStorage.getItem('qinesys_theme') === 'dark'
+  );
   const { setSearchOpen } = useStore();
   const location = useLocation();
+
+  const toggleTheme = () => {
+    setIsDark((prev) => {
+      const next = !prev;
+      localStorage.setItem('qinesys_theme', next ? 'dark' : 'light');
+      document.documentElement.classList.toggle('dark', next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     setMobileOpen(false);
@@ -74,6 +86,21 @@ export const Navbar: React.FC = () => {
             <kbd className="hidden md:inline rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
               Ctrl K
             </kbd>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/80 px-2.5 py-1.5 text-xs text-slate-300 hover:border-slate-500 hover:text-white transition-colors cursor-pointer"
+            aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+          >
+            {isDark ? (
+              <Sun className="h-3.5 w-3.5 text-amber-400" />
+            ) : (
+              <Moon className="h-3.5 w-3.5 text-cyan-300" />
+            )}
+            <span className="hidden md:inline">{isDark ? 'Light' : 'Dark'}</span>
           </button>
 
           <button
