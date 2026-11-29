@@ -11,12 +11,12 @@ export function escapeHtml(str = '') {
     .replace(/>/g, '&gt;');
 }
 
-export function getTelegramChatId() {
-  return process.env.TELEGRAM_ADMIN_CHAT_ID || getKv('telegramChatId', '');
+export async function getTelegramChatId() {
+  return process.env.TELEGRAM_ADMIN_CHAT_ID || (await getKv('telegramChatId', ''));
 }
 
-export function setTelegramChatId(chatId) {
-  setKv('telegramChatId', String(chatId || '').trim());
+export async function setTelegramChatId(chatId) {
+  await setKv('telegramChatId', String(chatId || '').trim());
 }
 
 export async function getTelegramBotInfo() {
@@ -55,7 +55,7 @@ export async function detectRecentChats() {
 }
 
 export async function sendTelegramNotification(message) {
-  const chatId = getTelegramChatId();
+  const chatId = await getTelegramChatId();
   if (!TOKEN || !chatId) return { ok: false, reason: 'No chatId configured' };
   try {
     const res = await fetch(`https://api.telegram.org/bot${TOKEN}/sendMessage`, {
@@ -77,12 +77,16 @@ export async function sendTelegramNotification(message) {
   }
 }
 
-export async function sendTelegramDocument(filePath, caption) {
-  const chatId = getTelegramChatId();
+export async function sendTelegramDocument(filePathOrBuffer, caption, fallbackName = 'receipt') {
+  const chatId = await getTelegramChatId();
   if (!TOKEN || !chatId) return { ok: false, reason: 'No chatId configured' };
   try {
-    const buffer = fs.readFileSync(filePath);
-    const filename = path.basename(filePath);
+    const buffer = Buffer.isBuffer(filePathOrBuffer)
+      ? filePathOrBuffer
+      : fs.readFileSync(filePathOrBuffer);
+    const filename = Buffer.isBuffer(filePathOrBuffer)
+      ? fallbackName
+      : path.basename(filePathOrBuffer);
     const form = new FormData();
     form.append('chat_id', chatId);
     form.append('caption', caption);

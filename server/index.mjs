@@ -4,7 +4,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, initDatabase, verifyPassword, getKv, setKv } from './db.mjs';
+import {
+  dbAll,
+  dbGet,
+  dbRun,
+  initDatabase,
+  verifyPassword,
+  getKv,
+  setKv,
+  saveStoredFile,
+  getStoredFile,
+} from './db.mjs';
 import {
   getTelegramBotInfo,
   getTelegramChatId,
@@ -20,24 +30,46 @@ const dataDir = process.env.DATA_DIR || __dirname;
 const uploadsDir = path.join(dataDir, 'uploads');
 fs.mkdirSync(uploadsDir, { recursive: true });
 
-initDatabase();
+await initDatabase();
 
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
 const TOKEN_SECRET = process.env.AUTH_SECRET || 'qinesystems-dev-secret-change-in-prod';
 
 app.use(express.json({ limit: '5mb' }));
-app.use('/uploads', express.static(uploadsDir));
 
-// Multer storage for payment receipts
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, uploadsDir),
-  filename: (_req, file, cb) => {
-    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    cb(null, `${Date.now()}-${safeName}`);
-  },
+// Persistent /uploads handler: checks disk first, falls back to DB stored_files
+app.get('/uploads/:filename', async (req, res) => {
+  const safeFile = path.basename(req.params.filename);
+  const diskPath = path.join(uploadsDir, safeFile);
+  if (fs.existsSync(diskPath)) {
+    return res.sendFile(diskPath);
+  }
+  const stored = await getStoredFile(safeFile);
+  if (stored && stored.data) {
+    res.setHeader('Content-Type', stored.mimetype || 'application/octet-stream');
+    return res.send(Buffer.from(stored.data));
+  }
+  return res.status(404).send('File not found');
 });
-const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 } });
+
+// Memory storage so files persist in DB (surviving ephemeral Render restarts) and disk
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
+
+async function persistUploadedFile(file) {
+  const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const filename = `${Date.now()}-${safeName}`;
+  await saveStoredFile(filename, file.mimetype || 'application/octet-stream', file.buffer);
+  try {
+    fs.writeFileSync(path.join(uploadsDir, filename), file.buffer);
+  } catch {
+    // Ignore if disk is read-only
+  }
+  return { filename, url: `/uploads/${filename}`, originalname: file.originalname };
+}
 
 // Token helpers
 function signToken(payload) {
@@ -154,16 +186,20 @@ function mapWaitlist(w) {
 
 // ==================== HEALTH & AUTH ====================
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'qinesystems-api' });
+  res.json({ ok: true, service: 'qinesystems-api', database: process.env.DATABASE_URL ? 'postgresql' : 'sqlite' });
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) {
     return res.status(400).json({ error: 'Email and password are required.' });
   }
-  const user = db.prepare('SELECT * FROM admin_users WHERE lower(email) = lower(?)').get(email.trim());
-  if (!user || !verifyPassword(password, user.password_hash)) {
+  const user = await dbGet('SELECT * FROM admin_users WHERE lower(email) = lower(?)', [email.trim()]);
+  const passOk = user ? verifyPassword(String(password).trim(), user.password_hash) : false;
+  if (!user || !passOk) {
+    console.warn(
+      `Admin login failed for "${email.trim()}": userFound=${Boolean(user)}, inputLen=${String(password).trim().length}, envPassLen=${(process.env.ADMIN_PASSWORD || 'QineAdmin2026!').trim().length}`
+    );
     return res.status(401).json({ error: 'Invalid email or password.' });
   }
   const token = signToken({
@@ -184,25 +220,26 @@ app.get('/api/auth/me', requireAdmin, (req, res) => {
 });
 
 // ==================== PUBLIC BOOTSTRAP ====================
-app.get('/api/bootstrap', (_req, res) => {
+app.get('/api/bootstrap', async (_req, res) => {
   res.json({
-    companyInfo: getKv('companyInfo', null),
-    projects: getKv('projects', null),
-    articles: getKv('articles', null),
-    courses: getKv('courses', null),
-    announcements: getKv('announcements', null),
-    paymentMethods: getKv('paymentMethods', null),
-    team: getKv('team', null),
-    instructors: getKv('instructors', null),
-    posts: getKv('posts', null),
+    companyInfo: await getKv('companyInfo', null),
+    projects: await getKv('projects', null),
+    articles: await getKv('articles', null),
+    courses: await getKv('courses', null),
+    announcements: await getKv('announcements', null),
+    paymentMethods: await getKv('paymentMethods', null),
+    team: await getKv('team', null),
+    instructors: await getKv('instructors', null),
+    posts: await getKv('posts', null),
   });
 });
 
 // ==================== PUBLIC CERTIFICATES ====================
-app.get('/api/certificates/verify/:certificateId', (req, res) => {
-  const cert = db
-    .prepare('SELECT * FROM certificates WHERE lower(certificate_id) = lower(?)')
-    .get(req.params.certificateId.trim());
+app.get('/api/certificates/verify/:certificateId', async (req, res) => {
+  const cert = await dbGet(
+    'SELECT * FROM certificates WHERE lower(certificate_id) = lower(?)',
+    [req.params.certificateId.trim()]
+  );
   if (!cert) {
     return res.status(404).json({ verified: false, status: 'NOT_VERIFIED' });
   }
@@ -210,52 +247,54 @@ app.get('/api/certificates/verify/:certificateId', (req, res) => {
 });
 
 // ==================== PUBLIC REGISTRATIONS ====================
-app.post('/api/registrations', (req, res) => {
+app.post('/api/registrations', async (req, res) => {
   const b = req.body || {};
   if (!b.fullName || !b.email || !b.phone || !b.courseId || !b.courseTitle) {
     return res.status(400).json({ error: 'Missing required registration fields.' });
   }
-  const count = db.prepare('SELECT COUNT(*) AS count FROM registrations').get().count;
-  const seq = String(count + 102);
+  const countRow = await dbGet('SELECT COUNT(*) AS count FROM registrations');
+  const seq = String(Number(countRow?.count || 0) + 102);
   const id = `reg-${Date.now()}`;
   const referenceCode = `QSA-APP-2026-${seq}`;
   const submittedAt = new Date().toISOString().slice(0, 10);
   const status = b.paymentReference ? 'Payment Submitted' : 'Submitted';
 
-  db.prepare(`
-    INSERT INTO registrations (
+  await dbRun(
+    `INSERT INTO registrations (
       id, reference_code, course_id, course_title, preferred_cohort,
       full_name, email, phone, country, city, organization,
       education_level, field_of_study, institution, previous_experience,
       experience_level, motivation, expectations, discovery_source,
       additional_notes, consent_accepted, payment_method, payment_reference,
       receipt_file_name, receipt_url, payment_verified, status, submitted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    id, referenceCode, b.courseId, b.courseTitle, b.preferredCohort || 'Cohort 01',
-    b.fullName, b.email, b.phone, b.country || 'Ethiopia', b.city || '', b.organization || null,
-    b.educationLevel || 'Undergraduate', b.fieldOfStudy || 'General', b.institution || null, b.previousExperience || 'None',
-    b.experienceLevel || 'Beginner', b.motivation || '', b.expectations || '', b.discoverySource || 'Website',
-    b.additionalNotes || null, b.consentAccepted ? 1 : 0, b.paymentMethod || 'Pending Selection', b.paymentReference || '',
-    null, null, 0, status, submittedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id, referenceCode, b.courseId, b.courseTitle, b.preferredCohort || 'Cohort 01',
+      b.fullName, b.email, b.phone, b.country || 'Ethiopia', b.city || '', b.organization || null,
+      b.educationLevel || 'Undergraduate', b.fieldOfStudy || 'General', b.institution || null, b.previousExperience || 'None',
+      b.experienceLevel || 'Beginner', b.motivation || '', b.expectations || '', b.discoverySource || 'Website',
+      b.additionalNotes || null, b.consentAccepted ? 1 : 0, b.paymentMethod || 'Pending Selection', b.paymentReference || '',
+      null, null, 0, status, submittedAt,
+    ]
   );
 
-  const created = db.prepare('SELECT * FROM registrations WHERE id = ?').get(id);
+  const created = await dbGet('SELECT * FROM registrations WHERE id = ?', [id]);
   sendTelegramNotification(
     `<b>New Academy Registration</b>\n` +
-    `Ref: <code>${referenceCode}</code>\n` +
-    `Student: ${b.fullName}\n` +
-    `Course: ${b.courseTitle}\n` +
-    `Phone: ${b.phone}\n` +
-    `Email: ${b.email}`
+    `Ref: <code>${escapeHtml(referenceCode)}</code>\n` +
+    `Student: ${escapeHtml(b.fullName)}\n` +
+    `Course: ${escapeHtml(b.courseTitle)}\n` +
+    `Phone: ${escapeHtml(b.phone)}\n` +
+    `Email: ${escapeHtml(b.email)}`
   );
   res.status(201).json(mapRegistration(created));
 });
 
-app.get('/api/registrations/track/:referenceCode', (req, res) => {
-  const row = db
-    .prepare('SELECT * FROM registrations WHERE lower(reference_code) = lower(?)')
-    .get(req.params.referenceCode.trim());
+app.get('/api/registrations/track/:referenceCode', async (req, res) => {
+  const row = await dbGet(
+    'SELECT * FROM registrations WHERE lower(reference_code) = lower(?)',
+    [req.params.referenceCode.trim()]
+  );
   if (!row) return res.status(404).json({ error: 'Application not found.' });
   res.json({
     referenceCode: row.reference_code,
@@ -273,22 +312,30 @@ app.get('/api/registrations/track/:referenceCode', (req, res) => {
 });
 
 app.post('/api/registrations/:referenceCode/receipt', upload.single('receipt'), async (req, res) => {
-  const row = db
-    .prepare('SELECT * FROM registrations WHERE lower(reference_code) = lower(?)')
-    .get(req.params.referenceCode.trim());
+  const row = await dbGet(
+    'SELECT * FROM registrations WHERE lower(reference_code) = lower(?)',
+    [req.params.referenceCode.trim()]
+  );
   if (!row) return res.status(404).json({ error: 'Application not found.' });
 
   const { paymentMethod, paymentReference } = req.body || {};
-  const fileName = req.file ? req.file.originalname : row.receipt_file_name;
-  const fileUrl = req.file ? `/uploads/${req.file.filename}` : row.receipt_url;
+  let fileName = row.receipt_file_name;
+  let fileUrl = row.receipt_url;
 
-  db.prepare(`
-    UPDATE registrations
-    SET payment_method = ?, payment_reference = ?, receipt_file_name = ?, receipt_url = ?, status = 'Payment Submitted'
-    WHERE id = ?
-  `).run(paymentMethod || 'Bank Transfer (CBE)', paymentReference || '', fileName, fileUrl, row.id);
+  if (req.file) {
+    const saved = await persistUploadedFile(req.file);
+    fileName = saved.originalname;
+    fileUrl = saved.url;
+  }
 
-  const updated = db.prepare('SELECT * FROM registrations WHERE id = ?').get(row.id);
+  await dbRun(
+    `UPDATE registrations
+     SET payment_method = ?, payment_reference = ?, receipt_file_name = ?, receipt_url = ?, status = 'Payment Submitted'
+     WHERE id = ?`,
+    [paymentMethod || 'Bank Transfer (CBE)', paymentReference || '', fileName, fileUrl, row.id]
+  );
+
+  const updated = await dbGet('SELECT * FROM registrations WHERE id = ?', [row.id]);
   const caption =
     `<b>Payment Receipt Submitted</b>\n` +
     `Ref: <code>${escapeHtml(row.reference_code)}</code>\n` +
@@ -296,8 +343,8 @@ app.post('/api/registrations/:referenceCode/receipt', upload.single('receipt'), 
     `Method: ${escapeHtml(paymentMethod || 'Bank Transfer')}\n` +
     `TXN Ref: <code>${escapeHtml(paymentReference || 'N/A')}</code>`;
 
-  if (req.file?.path) {
-    await sendTelegramDocument(req.file.path, caption);
+  if (req.file?.buffer) {
+    await sendTelegramDocument(req.file.buffer, caption, req.file.originalname);
   } else {
     await sendTelegramNotification(caption);
   }
@@ -305,57 +352,60 @@ app.post('/api/registrations/:referenceCode/receipt', upload.single('receipt'), 
 });
 
 // ==================== PUBLIC WAITLIST, INQUIRIES, NEWSLETTER ====================
-app.post('/api/waitlist', (req, res) => {
+app.post('/api/waitlist', async (req, res) => {
   const b = req.body || {};
   if (!b.courseId || !b.courseTitle || !b.fullName || !b.email) {
     return res.status(400).json({ error: 'Missing required fields.' });
   }
   const id = `wl-${Date.now()}`;
   const submittedAt = new Date().toISOString().slice(0, 10);
-  db.prepare(
-    'INSERT INTO waitlist (id, course_id, course_title, full_name, email, phone, submitted_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  ).run(id, b.courseId, b.courseTitle, b.fullName, b.email, b.phone || null, submittedAt);
+  await dbRun(
+    'INSERT INTO waitlist (id, course_id, course_title, full_name, email, phone, submitted_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [id, b.courseId, b.courseTitle, b.fullName, b.email, b.phone || null, submittedAt]
+  );
   sendTelegramNotification(
     `<b>Academy Waitlist Interest</b>\n` +
-    `Course: ${b.courseTitle}\n` +
-    `Name: ${b.fullName}\n` +
-    `Email: ${b.email}`
+    `Course: ${escapeHtml(b.courseTitle)}\n` +
+    `Name: ${escapeHtml(b.fullName)}\n` +
+    `Email: ${escapeHtml(b.email)}`
   );
   res.status(201).json({ id, ...b, submittedAt });
 });
 
-app.post('/api/inquiries', (req, res) => {
+app.post('/api/inquiries', async (req, res) => {
   const b = req.body || {};
   if (!b.fullName || !b.email || !b.message) {
     return res.status(400).json({ error: 'Missing required fields.' });
   }
   const id = `inq-${Date.now()}`;
   const submittedAt = new Date().toISOString().slice(0, 10);
-  db.prepare(`
-    INSERT INTO inquiries (id, mode, full_name, email, phone, organization, inquiry_type, subject, message, project_name, timeline, budget, status, submitted_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    id, b.mode || 'General', b.fullName, b.email, b.phone || null, b.organization || null,
-    b.inquiryType || 'General Inquiry', b.subject || 'Inquiry', b.message,
-    b.projectName || null, b.timeline || null, b.budget || null, 'New', submittedAt
+  await dbRun(
+    `INSERT INTO inquiries (id, mode, full_name, email, phone, organization, inquiry_type, subject, message, project_name, timeline, budget, status, submitted_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id, b.mode || 'General', b.fullName, b.email, b.phone || null, b.organization || null,
+      b.inquiryType || 'General Inquiry', b.subject || 'Inquiry', b.message,
+      b.projectName || null, b.timeline || null, b.budget || null, 'New', submittedAt,
+    ]
   );
-  const created = db.prepare('SELECT * FROM inquiries WHERE id = ?').get(id);
+  const created = await dbGet('SELECT * FROM inquiries WHERE id = ?', [id]);
   sendTelegramNotification(
-    `<b>New ${b.mode || 'General'} Inquiry</b>\n` +
-    `From: ${b.fullName} (${b.email})\n` +
-    `Type: ${b.inquiryType || 'General'}\n` +
-    `Subject: ${b.subject || 'Inquiry'}\n` +
-    `Message: ${String(b.message).slice(0, 300)}`
+    `<b>New ${escapeHtml(b.mode || 'General')} Inquiry</b>\n` +
+    `From: ${escapeHtml(b.fullName)} (${escapeHtml(b.email)})\n` +
+    `Type: ${escapeHtml(b.inquiryType || 'General')}\n` +
+    `Subject: ${escapeHtml(b.subject || 'Inquiry')}\n` +
+    `Message: ${escapeHtml(String(b.message).slice(0, 300))}`
   );
   res.status(201).json(mapInquiry(created));
 });
 
-app.post('/api/newsletter', (req, res) => {
+app.post('/api/newsletter', async (req, res) => {
   const email = (req.body?.email || '').trim().toLowerCase();
   if (!email) return res.status(400).json({ error: 'Email required.' });
-  const info = db
-    .prepare('INSERT OR IGNORE INTO newsletter (email, subscribed_at) VALUES (?, ?)')
-    .run(email, new Date().toISOString().slice(0, 10));
+  const info = await dbRun(
+    'INSERT INTO newsletter (email, subscribed_at) VALUES (?, ?) ON CONFLICT(email) DO NOTHING',
+    [email, new Date().toISOString().slice(0, 10)]
+  );
   if (info.changes > 0) {
     sendTelegramNotification(
       `<b>New Newsletter Subscriber</b>\nEmail: <code>${escapeHtml(email)}</code>`
@@ -365,12 +415,12 @@ app.post('/api/newsletter', (req, res) => {
 });
 
 // ==================== PUBLIC POST REACTIONS ====================
-app.post('/api/posts/:id/react', (req, res) => {
+app.post('/api/posts/:id/react', async (req, res) => {
   const { type = 'like', delta = 1, snapshot } = req.body || {};
   if (!['like', 'celebrate', 'insightful'].includes(type)) {
     return res.status(400).json({ error: 'Invalid reaction type.' });
   }
-  let posts = getKv('posts', null);
+  let posts = await getKv('posts', null);
   if (!Array.isArray(posts) && Array.isArray(snapshot)) {
     posts = snapshot;
   }
@@ -389,72 +439,70 @@ app.post('/api/posts/:id/react', (req, res) => {
       },
     };
   });
-  setKv('posts', updatedPosts);
+  await setKv('posts', updatedPosts);
   const updated = updatedPosts.find((p) => p.id === req.params.id);
   res.json({ ok: true, post: updated });
 });
 
 // ==================== PROTECTED ADMIN ENDPOINTS ====================
-app.get('/api/admin/dashboard', requireAdmin, (_req, res) => {
-  const registrations = db.prepare('SELECT * FROM registrations ORDER BY rowid DESC').all().map(mapRegistration);
-  const waitlist = db.prepare('SELECT * FROM waitlist ORDER BY rowid DESC').all().map(mapWaitlist);
-  const inquiries = db.prepare('SELECT * FROM inquiries ORDER BY rowid DESC').all().map(mapInquiry);
-  const certificates = db.prepare('SELECT * FROM certificates ORDER BY rowid DESC').all().map(mapCertificate);
-  const newsletterEmails = db.prepare('SELECT email FROM newsletter').all().map((r) => r.email);
-  res.json({ registrations, waitlist, inquiries, certificates, newsletterEmails });
+app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
+  const regRows = await dbAll('SELECT * FROM registrations ORDER BY submitted_at DESC, id DESC');
+  const wlRows = await dbAll('SELECT * FROM waitlist ORDER BY submitted_at DESC, id DESC');
+  const inqRows = await dbAll('SELECT * FROM inquiries ORDER BY submitted_at DESC, id DESC');
+  const certRows = await dbAll('SELECT * FROM certificates ORDER BY issue_date DESC, id DESC');
+  const newsRows = await dbAll('SELECT email FROM newsletter');
+  res.json({
+    registrations: regRows.map(mapRegistration),
+    waitlist: wlRows.map(mapWaitlist),
+    inquiries: inqRows.map(mapInquiry),
+    certificates: certRows.map(mapCertificate),
+    newsletterEmails: newsRows.map((r) => r.email),
+  });
 });
 
-app.patch('/api/admin/registrations/:id/status', requireAdmin, (req, res) => {
-  db.prepare('UPDATE registrations SET status = ? WHERE id = ?').run(req.body.status, req.params.id);
-  const row = db.prepare('SELECT * FROM registrations WHERE id = ?').get(req.params.id);
+app.patch('/api/admin/registrations/:id/status', requireAdmin, async (req, res) => {
+  await dbRun('UPDATE registrations SET status = ? WHERE id = ?', [req.body.status, req.params.id]);
+  const row = await dbGet('SELECT * FROM registrations WHERE id = ?', [req.params.id]);
   if (!row) return res.status(404).json({ error: 'Not found' });
-  if (approved) {
-    sendTelegramNotification(
-      `<b>Enrollment Confirmed</b>\n` +
-      `Ref: <code>${row.reference_code}</code>\n` +
-      `Student: ${row.full_name}\n` +
-      `Course: ${row.course_title}`
-    );
-  }
   res.json(mapRegistration(row));
 });
 
-app.patch('/api/admin/registrations/:id/verify-payment', requireAdmin, (req, res) => {
+app.patch('/api/admin/registrations/:id/verify-payment', requireAdmin, async (req, res) => {
   const approved = Boolean(req.body.approved);
   const note = (req.body.note || '').trim();
   const nextStatus = approved ? 'Enrollment Confirmed' : 'Payment Rejected';
   const defaultNote = approved
     ? 'Payment verified! Your enrollment is confirmed.'
     : 'Your payment could not be verified. Please check your transaction reference and upload a clear receipt.';
-  db.prepare('UPDATE registrations SET payment_verified = ?, status = ?, admin_note = ? WHERE id = ?').run(
+  await dbRun('UPDATE registrations SET payment_verified = ?, status = ?, admin_note = ? WHERE id = ?', [
     approved ? 1 : 0,
     nextStatus,
     note || defaultNote,
-    req.params.id
-  );
-  const row = db.prepare('SELECT * FROM registrations WHERE id = ?').get(req.params.id);
+    req.params.id,
+  ]);
+  const row = await dbGet('SELECT * FROM registrations WHERE id = ?', [req.params.id]);
   if (!row) return res.status(404).json({ error: 'Not found' });
   if (approved) {
     sendTelegramNotification(
       `<b>Enrollment Confirmed</b>\n` +
-      `Ref: <code>${row.reference_code}</code>\n` +
-      `Student: ${row.full_name}\n` +
-      `Course: ${row.course_title}`
+      `Ref: <code>${escapeHtml(row.reference_code)}</code>\n` +
+      `Student: ${escapeHtml(row.full_name)}\n` +
+      `Course: ${escapeHtml(row.course_title)}`
     );
   } else {
     sendTelegramNotification(
       `<b>Payment Rejected</b>\n` +
-      `Ref: <code>${row.reference_code}</code>\n` +
-      `Student: ${row.full_name}\n` +
-      `Reason: ${note || defaultNote}`
+      `Ref: <code>${escapeHtml(row.reference_code)}</code>\n` +
+      `Student: ${escapeHtml(row.full_name)}\n` +
+      `Reason: ${escapeHtml(note || defaultNote)}`
     );
   }
   res.json(mapRegistration(row));
 });
 
-app.get('/api/certificates/signatures', (_req, res) => {
+app.get('/api/certificates/signatures', async (_req, res) => {
   res.json(
-    getKv('certificateSignatures', {
+    await getKv('certificateSignatures', {
       techLeadUrl: '',
       ceoUrl: '',
       techLeadTitle: 'Technical Lead',
@@ -470,87 +518,97 @@ app.post(
     { name: 'techLead', maxCount: 1 },
     { name: 'ceo', maxCount: 1 },
   ]),
-  (req, res) => {
-    const current = getKv('certificateSignatures', {
+  async (req, res) => {
+    const current = await getKv('certificateSignatures', {
       techLeadUrl: '',
       ceoUrl: '',
       techLeadTitle: 'Technical Lead',
       ceoTitle: 'Founder & CEO',
     });
     const files = req.files || {};
+    let techLeadUrl = current.techLeadUrl;
+    let ceoUrl = current.ceoUrl;
+    if (files.techLead?.[0]) {
+      const saved = await persistUploadedFile(files.techLead[0]);
+      techLeadUrl = saved.url;
+    }
+    if (files.ceo?.[0]) {
+      const saved = await persistUploadedFile(files.ceo[0]);
+      ceoUrl = saved.url;
+    }
     const next = {
-      techLeadUrl: files.techLead?.[0]
-        ? `/uploads/${files.techLead[0].filename}`
-        : current.techLeadUrl,
-      ceoUrl: files.ceo?.[0] ? `/uploads/${files.ceo[0].filename}` : current.ceoUrl,
+      techLeadUrl,
+      ceoUrl,
       techLeadTitle: req.body?.techLeadTitle || current.techLeadTitle,
       ceoTitle: req.body?.ceoTitle || current.ceoTitle,
     };
-    setKv('certificateSignatures', next);
+    await setKv('certificateSignatures', next);
     res.json(next);
   }
 );
 
-app.post('/api/admin/certificates', requireAdmin, (req, res) => {
+app.post('/api/admin/certificates', requireAdmin, async (req, res) => {
   const b = req.body || {};
-  const count = db.prepare('SELECT COUNT(*) AS count FROM certificates').get().count;
-  const seq = String(count + 1).padStart(3, '0');
+  const countRow = await dbGet('SELECT COUNT(*) AS count FROM certificates');
+  const seq = String(Number(countRow?.count || 0) + 1).padStart(3, '0');
   const id = `cert-${Date.now()}`;
   const certificateId = `QSA-${new Date().getFullYear()}-${seq}`;
-  db.prepare(`
-    INSERT INTO certificates (id, certificate_id, student_name, course_title, certificate_type, issue_date, issuing_organization, authorized_signatory, status)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    id, certificateId, b.studentName, b.courseTitle,
-    b.certificateType || 'Certificate of Completion',
-    b.issueDate || new Date().toISOString().slice(0, 10),
-    b.issuingOrganization || 'QineSystems Academy',
-    b.authorizedSignatory || 'Dawit Mekonnen · Academy Director',
-    'VALID'
+  await dbRun(
+    `INSERT INTO certificates (id, certificate_id, student_name, course_title, certificate_type, issue_date, issuing_organization, authorized_signatory, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id, certificateId, b.studentName, b.courseTitle,
+      b.certificateType || 'Certificate of Completion',
+      b.issueDate || new Date().toISOString().slice(0, 10),
+      b.issuingOrganization || 'QineSystems Academy',
+      b.authorizedSignatory || 'Dawit Mekonnen · Academy Director',
+      'VALID',
+    ]
   );
-  const created = db.prepare('SELECT * FROM certificates WHERE id = ?').get(id);
+  const created = await dbGet('SELECT * FROM certificates WHERE id = ?', [id]);
   sendTelegramNotification(
     `<b>Certificate Issued</b>\n` +
-    `ID: <code>${certificateId}</code>\n` +
-    `Student: ${b.studentName}\n` +
-    `Course: ${b.courseTitle}`
+    `ID: <code>${escapeHtml(certificateId)}</code>\n` +
+    `Student: ${escapeHtml(b.studentName)}\n` +
+    `Course: ${escapeHtml(b.courseTitle)}`
   );
   res.status(201).json(mapCertificate(created));
 });
 
-app.patch('/api/admin/certificates/:id/toggle', requireAdmin, (req, res) => {
-  const row = db.prepare('SELECT * FROM certificates WHERE id = ?').get(req.params.id);
+app.patch('/api/admin/certificates/:id/toggle', requireAdmin, async (req, res) => {
+  const row = await dbGet('SELECT * FROM certificates WHERE id = ?', [req.params.id]);
   if (!row) return res.status(404).json({ error: 'Not found' });
   const nextStatus = row.status === 'VALID' ? 'REVOKED' : 'VALID';
-  db.prepare('UPDATE certificates SET status = ? WHERE id = ?').run(nextStatus, row.id);
+  await dbRun('UPDATE certificates SET status = ? WHERE id = ?', [nextStatus, row.id]);
   res.json(mapCertificate({ ...row, status: nextStatus }));
 });
 
-app.patch('/api/admin/inquiries/:id/status', requireAdmin, (req, res) => {
-  db.prepare('UPDATE inquiries SET status = ? WHERE id = ?').run(req.body.status, req.params.id);
-  const row = db.prepare('SELECT * FROM inquiries WHERE id = ?').get(req.params.id);
+app.patch('/api/admin/inquiries/:id/status', requireAdmin, async (req, res) => {
+  await dbRun('UPDATE inquiries SET status = ? WHERE id = ?', [req.body.status, req.params.id]);
+  const row = await dbGet('SELECT * FROM inquiries WHERE id = ?', [req.params.id]);
   if (!row) return res.status(404).json({ error: 'Not found' });
   res.json(mapInquiry(row));
 });
 
-app.put('/api/admin/collections/:key', requireAdmin, (req, res) => {
+app.put('/api/admin/collections/:key', requireAdmin, async (req, res) => {
   const allowed = ['companyInfo', 'projects', 'articles', 'courses', 'announcements', 'paymentMethods', 'team', 'instructors', 'posts'];
   if (!allowed.includes(req.params.key)) {
     return res.status(400).json({ error: 'Invalid collection key' });
   }
-  setKv(req.params.key, req.body.value);
+  await setKv(req.params.key, req.body.value);
   res.json({ ok: true });
 });
 
-app.post('/api/admin/upload-image', requireAdmin, upload.single('image'), (req, res) => {
+app.post('/api/admin/upload-image', requireAdmin, upload.single('image'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No image file provided.' });
-  res.json({ ok: true, url: `/uploads/${req.file.filename}`, filename: req.file.originalname });
+  const saved = await persistUploadedFile(req.file);
+  res.json({ ok: true, url: saved.url, filename: saved.originalname });
 });
 
 // ==================== TELEGRAM BOT ADMIN ENDPOINTS ====================
 app.get('/api/admin/telegram/status', requireAdmin, async (_req, res) => {
   const bot = await getTelegramBotInfo();
-  const chatId = getTelegramChatId();
+  const chatId = await getTelegramChatId();
   res.json({ bot, chatId });
 });
 
@@ -559,14 +617,14 @@ app.post('/api/admin/telegram/detect', requireAdmin, async (_req, res) => {
   res.json({ chats });
 });
 
-app.put('/api/admin/telegram/chat-id', requireAdmin, (req, res) => {
-  setTelegramChatId(req.body?.chatId || '');
-  res.json({ ok: true, chatId: getTelegramChatId() });
+app.put('/api/admin/telegram/chat-id', requireAdmin, async (req, res) => {
+  await setTelegramChatId(req.body?.chatId || '');
+  res.json({ ok: true, chatId: await getTelegramChatId() });
 });
 
 app.post('/api/admin/telegram/test', requireAdmin, async (req, res) => {
   if (req.body?.chatId) {
-    setTelegramChatId(req.body.chatId);
+    await setTelegramChatId(req.body.chatId);
   }
   const result = await sendTelegramNotification(
     '<b>QineSystems Bot Connected</b>\nTest notification from QineSystems Administration Portal.'
