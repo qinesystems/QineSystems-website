@@ -22,6 +22,10 @@ import {
   MessageSquare,
   X,
   Upload,
+  Copy,
+  Check,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Logo } from '../components/Logo';
@@ -105,15 +109,42 @@ export const AcademyPage: React.FC = () => {
   const [motivation, setMotivation] = useState('');
   const [consentAccepted, setConsentAccepted] = useState(true);
   const [submittedRef, setSubmittedRef] = useState<string | null>(null);
+  const [regSubmitting, setRegSubmitting] = useState(false);
+  const [regError, setRegError] = useState<string | null>(null);
+  const [copiedRef, setCopiedRef] = useState(false);
 
   // Application Status & Payment Receipt Tracker
+  const activePaymentMethods = useMemo(
+    () => paymentMethods.filter((pm) => pm.active),
+    [paymentMethods]
+  );
   const [lookupRef, setLookupRef] = useState('');
-  const [receiptMethod, setReceiptMethod] = useState('Bank Transfer (CBE)');
+  const [receiptMethod, setReceiptMethod] = useState(activePaymentMethods[0]?.name || 'Bank Transfer (CBE)');
   const [receiptRef, setReceiptRef] = useState('');
   const [receiptFileName, setReceiptFileName] = useState('');
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [receiptSaved, setReceiptSaved] = useState(false);
+  const [receiptSubmitting, setReceiptSubmitting] = useState(false);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
+  const [copiedAccount, setCopiedAccount] = useState(false);
   const [remoteTrackedApp, setRemoteTrackedApp] = useState<typeof registrations[number] | null>(null);
+
+  useEffect(() => {
+    if (
+      activePaymentMethods.length > 0 &&
+      !activePaymentMethods.some((pm) => pm.name === receiptMethod)
+    ) {
+      setReceiptMethod(activePaymentMethods[0].name);
+    }
+  }, [activePaymentMethods, receiptMethod]);
+
+  const selectedPaymentMethod = useMemo(
+    () =>
+      activePaymentMethods.find((pm) => pm.name === receiptMethod) ||
+      activePaymentMethods[0] ||
+      null,
+    [activePaymentMethods, receiptMethod]
+  );
 
   // Instructor / Corporate Training Inquiry
   const [partnerName, setPartnerName] = useState('');
@@ -193,32 +224,44 @@ export const AcademyPage: React.FC = () => {
     e.preventDefault();
     const chosen = courses.find((c) => c.id === regCourseId) || openCourses[0];
     if (!chosen) return;
-    const saved = await addRegistration({
-      courseId: chosen.id,
-      courseTitle: chosen.title,
-      preferredCohort: chosen.cohortName,
-      fullName,
-      email,
-      phone,
-      country: 'Ethiopia',
-      city,
-      educationLevel: 'General',
-      fieldOfStudy: 'General',
-      previousExperience: experienceLevel,
-      experienceLevel,
-      motivation: motivation || 'Enrolling in QineSystems Academy',
-      expectations: '',
-      discoverySource: 'Website',
-      consentAccepted,
-      paymentMethod: 'Pending Selection',
-      paymentReference: '',
-    });
-    setSubmittedRef(saved.referenceCode);
-    setLookupRef(saved.referenceCode);
-    setFullName('');
-    setEmail('');
-    setPhone('');
-    setMotivation('');
+    setRegSubmitting(true);
+    setRegError(null);
+    try {
+      const saved = await addRegistration({
+        courseId: chosen.id,
+        courseTitle: chosen.title,
+        preferredCohort: chosen.cohortName,
+        fullName,
+        email,
+        phone,
+        country: 'Ethiopia',
+        city,
+        educationLevel: 'General',
+        fieldOfStudy: 'General',
+        previousExperience: experienceLevel,
+        experienceLevel,
+        motivation: motivation || 'Enrolling in QineSystems Academy',
+        expectations: '',
+        discoverySource: 'Website',
+        consentAccepted,
+        paymentMethod: 'Pending Selection',
+        paymentReference: '',
+      });
+      setSubmittedRef(saved.referenceCode);
+      setLookupRef(saved.referenceCode);
+      setFullName('');
+      setEmail('');
+      setPhone('');
+      setMotivation('');
+    } catch (err) {
+      setRegError(
+        err instanceof Error
+          ? err.message
+          : 'Could not submit your application right now. Please try again.'
+      );
+    } finally {
+      setRegSubmitting(false);
+    }
   };
 
   const handleWaitlistSubmit = async (e: React.FormEvent) => {
@@ -268,18 +311,35 @@ export const AcademyPage: React.FC = () => {
   const handleReceiptSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!trackedApplication) return;
-    const updated = await submitPaymentReceipt(
-      trackedApplication.referenceCode,
-      receiptMethod,
-      receiptRef,
-      receiptFile
-    );
-    if (updated) {
-      setRemoteTrackedApp(updated);
-      setReceiptSaved(true);
-      setReceiptRef('');
-      setReceiptFileName('');
-      setReceiptFile(null);
+    if (!receiptFile && !receiptRef.trim()) {
+      setReceiptError('Please attach your payment receipt (or enter a transaction reference).');
+      return;
+    }
+    setReceiptSubmitting(true);
+    setReceiptError(null);
+    setReceiptSaved(false);
+    try {
+      const updated = await submitPaymentReceipt(
+        trackedApplication.referenceCode,
+        receiptMethod,
+        receiptRef,
+        receiptFile
+      );
+      if (updated) {
+        setRemoteTrackedApp(updated);
+        setReceiptSaved(true);
+        setReceiptRef('');
+        setReceiptFileName('');
+        setReceiptFile(null);
+      } else {
+        setReceiptError('Could not save your receipt. Please check your reference and try again.');
+      }
+    } catch (err) {
+      setReceiptError(
+        err instanceof Error ? err.message : 'Failed to submit receipt. Please try again.'
+      );
+    } finally {
+      setReceiptSubmitting(false);
     }
   };
 
@@ -1566,188 +1626,360 @@ export const AcademyPage: React.FC = () => {
       {/* ==================== TAB 7: PROFESSIONAL REGISTRATION & STATUS ==================== */}
       {activeTab === 'register' && (
         <section className="bg-slate-50 py-14 sm:py-18">
-          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            {/* Registration Form */}
-            <div className="lg:col-span-7 rounded-3xl border border-slate-200 bg-white p-6 sm:p-10 shadow-sm">
-              <div className="border-b border-slate-200 pb-5 mb-6">
-                <p className="font-mono text-xs uppercase tracking-widest text-blue-600 font-semibold">
-                  Professional Course Application
-                </p>
-                <h2 className="mt-1 font-display text-2xl sm:text-3xl font-bold text-slate-900">
-                  Apply for QineSystems Academy
-                </h2>
-                <p className="mt-1 text-sm text-slate-600">
-                  Active enrollment is currently open for{' '}
-                  <span className="font-semibold text-slate-900">Frontend Development</span>.
-                </p>
-              </div>
-
-              {submittedRef ? (
-                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 space-y-3">
-                  <div className="flex items-center gap-2 text-emerald-800 font-semibold">
-                    <CheckCircle2 className="h-5 w-5" />
-                    <span>Application Submitted!</span>
-                  </div>
-                  <p className="text-sm text-emerald-900">
-                    Your unique application reference is{' '}
-                    <span className="font-mono font-bold">{submittedRef}</span>. Status:{' '}
-                    <span className="font-semibold">Submitted</span>.
-                  </p>
-                  <p className="text-xs text-emerald-800 leading-relaxed">
-                    Next Steps: Our Academy team will review your application. Once accepted,
-                    you can submit your payment receipt using the Application Status &amp;
-                    Payment Tracker on the right. Enrollment is confirmed after admin payment
-                    verification.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setSubmittedRef(null)}
-                    className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-600 cursor-pointer"
-                  >
-                    Submit Another Application
-                  </button>
+          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-8">
+            {/* Interactive 3-Step Enrollment Progress Bar */}
+            {(() => {
+              const step2Done =
+                trackedApplication?.status === 'Payment Submitted' ||
+                trackedApplication?.status === 'Payment Verified' ||
+                trackedApplication?.status === 'Enrollment Confirmed';
+              const step3Done = trackedApplication?.status === 'Enrollment Confirmed';
+              const step1Done = Boolean(submittedRef || trackedApplication);
+              const steps = [
+                {
+                  num: '1',
+                  title: 'Submit Application',
+                  desc: 'Get your reference code',
+                  done: step1Done,
+                  active: !step1Done,
+                },
+                {
+                  num: '2',
+                  title: 'Pay & Upload Receipt',
+                  desc: 'Select method & attach proof',
+                  done: step2Done,
+                  active: step1Done && !step2Done,
+                },
+                {
+                  num: '3',
+                  title: 'Confirmed & Onboarding',
+                  desc: 'Receive Google Meet & Telegram links',
+                  done: step3Done,
+                  active: step2Done && !step3Done,
+                },
+              ];
+              return (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {steps.map((s) => (
+                    <div
+                      key={s.num}
+                      className={`rounded-2xl border px-4 py-3.5 flex items-center gap-3 transition-colors ${
+                        s.done
+                          ? 'border-emerald-200 bg-emerald-50/80'
+                          : s.active
+                          ? 'border-blue-300 bg-white shadow-sm ring-1 ring-blue-100'
+                          : 'border-slate-200 bg-white/60 opacity-80'
+                      }`}
+                    >
+                      <div
+                        className={`h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                          s.done
+                            ? 'bg-emerald-600 text-white'
+                            : s.active
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {s.done ? <Check className="h-4 w-4" /> : s.num}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 truncate">{s.title}</p>
+                        <p className="text-[11px] text-slate-500 truncate">{s.desc}</p>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ) : (
-                <form onSubmit={handleRegistrationSubmit} className="space-y-5">
-                  <div>
-                    <label className="block text-xs font-mono uppercase text-slate-500 mb-1.5">
-                      Course Selection
-                    </label>
-                    <select
-                      value={regCourseId}
-                      onChange={(e) => setRegCourseId(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm"
-                    >
-                      {courses.map((c) => (
-                        <option
-                          key={c.id}
-                          value={c.id}
-                          disabled={c.enrollmentStatus !== 'Registration Open'}
-                        >
-                          {c.title} ({c.duration} · {c.price}) — {c.enrollmentStatus}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+              );
+            })()}
 
-                  {/* Essential Personal & Course Info */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <input
-                      type="text"
-                      required
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Full Name *"
-                      className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm"
-                    />
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="Email Address *"
-                      className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm"
-                    />
-                    <input
-                      type="tel"
-                      required
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="Phone Number *"
-                      className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm"
-                    />
-                    <input
-                      type="text"
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      placeholder="City (e.g. Addis Ababa)"
-                      className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-mono uppercase text-slate-500 mb-1.5">
-                      Current Skill Level
-                    </label>
-                    <select
-                      value={experienceLevel}
-                      onChange={(e) => setExperienceLevel(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm"
-                    >
-                      <option>Absolute Beginner</option>
-                      <option>Beginner (Some HTML/CSS)</option>
-                      <option>Intermediate</option>
-                    </select>
-                  </div>
-
-                  <textarea
-                    rows={2}
-                    value={motivation}
-                    onChange={(e) => setMotivation(e.target.value)}
-                    placeholder="Learning goal / motivation (Optional)"
-                    className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm"
-                  />
-
-                  <label className="flex items-start gap-2.5 text-xs text-slate-600 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      required
-                      checked={consentAccepted}
-                      onChange={(e) => setConsentAccepted(e.target.checked)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      I agree to QineSystems Academy&apos;s registration policies and{' '}
-                      <Link to="/privacy" className="text-blue-600 underline">
-                        Privacy Policy
-                      </Link>
-                      .
-                    </span>
-                  </label>
-
-                  <button
-                    type="submit"
-                    className="w-full rounded-xl bg-blue-600 px-6 py-3.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
-                  >
-                    Submit Professional Application
-                  </button>
-                </form>
-              )}
-            </div>
-
-            {/* Application Status & Payment Receipt Submission */}
-            <div className="lg:col-span-5 space-y-6">
-              <div className="rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-5">
-                <div>
-                  <p className="font-mono text-xs uppercase tracking-wider text-blue-600 font-semibold">
-                    Application Status &amp; Payment
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+              {/* Registration Form */}
+              <div className="lg:col-span-7 rounded-3xl border border-slate-200 bg-white p-6 sm:p-10 shadow-sm">
+                <div className="border-b border-slate-200 pb-5 mb-6">
+                  <p className="font-mono text-xs uppercase tracking-widest text-blue-600 font-semibold">
+                    Step 1 · Course Application
                   </p>
-                  <h3 className="mt-1 font-display text-xl font-bold text-slate-900">
-                    Track Application &amp; Submit Receipt
-                  </h3>
-                  <p className="mt-1 text-xs text-slate-600">
-                    Enter your reference code (e.g.{' '}
+                  <h2 className="mt-1 font-display text-2xl sm:text-3xl font-bold text-slate-900">
+                    Apply for QineSystems Academy
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-600">
+                    {openCourses.length > 0 ? (
+                      <>
+                        Enrollment is currently open for{' '}
+                        <span className="font-semibold text-slate-900">
+                          {openCourses.map((c) => c.title).join(', ')}
+                        </span>
+                        .
+                      </>
+                    ) : (
+                      'Select an upcoming cohort or join a waitlist.'
+                    )}
+                  </p>
+                </div>
+
+                {submittedRef ? (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 space-y-4">
+                    <div className="flex items-center gap-2 text-emerald-800 font-semibold">
+                      <CheckCircle2 className="h-5 w-5" />
+                      <span>Application Submitted!</span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white border border-emerald-200 px-4 py-3">
+                      <div>
+                        <p className="text-[11px] font-mono uppercase text-slate-500">
+                          Your Application Reference
+                        </p>
+                        <p className="font-mono text-lg font-bold text-slate-900">
+                          {submittedRef}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(submittedRef);
+                          setCopiedRef(true);
+                          setTimeout(() => setCopiedRef(false), 2000);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                      >
+                        {copiedRef ? (
+                          <>
+                            <Check className="h-3.5 w-3.5" /> Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5" /> Copy Code
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <p className="text-xs text-emerald-900 leading-relaxed">
+                      <strong>Next Step (Step 2):</strong> Your reference code is already loaded in
+                      the tracker on the right. Choose your payment method and upload your receipt
+                      whenever you&apos;re ready.
+                    </p>
                     <button
                       type="button"
-                      onClick={() => setLookupRef('QSA-APP-2026-101')}
-                      className="font-mono text-blue-600 underline cursor-pointer"
+                      onClick={() => {
+                        setSubmittedRef(null);
+                        setCopiedRef(false);
+                      }}
+                      className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-600 cursor-pointer"
                     >
-                      QSA-APP-2026-101
+                      Submit Another Application
                     </button>
-                    ) to check status or submit payment proof.
-                  </p>
-                </div>
+                  </div>
+                ) : (
+                  <form onSubmit={handleRegistrationSubmit} className="space-y-5">
+                    {regError && (
+                      <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+                        <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                        <span>{regError}</span>
+                      </div>
+                    )}
 
-                <input
-                  type="text"
-                  value={lookupRef}
-                  onChange={(e) => {
-                    setLookupRef(e.target.value);
-                    setReceiptSaved(false);
-                  }}
-                  placeholder="Application Reference (QSA-APP-2026-XXX)"
-                  className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-mono"
-                />
+                    {/* Interactive Course Cards */}
+                    <div>
+                      <label className="block text-xs font-mono uppercase text-slate-500 mb-2">
+                        Choose an Open Course
+                      </label>
+                      <div className="grid grid-cols-1 gap-2.5">
+                        {openCourses.map((c) => {
+                          const selected = regCourseId === c.id;
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => setRegCourseId(c.id)}
+                              className={`text-left rounded-2xl border p-4 transition-all cursor-pointer ${
+                                selected
+                                  ? 'border-blue-600 bg-blue-50/60 ring-2 ring-blue-100'
+                                  : 'border-slate-200 bg-white hover:border-slate-300'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-display font-bold text-slate-900 text-sm sm:text-base">
+                                  {c.title}
+                                </span>
+                                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                                  {c.price}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-xs text-slate-600">
+                                {c.duration} · {c.format} · {c.cohortName}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Essential Personal Info */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-[11px] font-mono uppercase text-slate-500 mb-1">
+                          Full Name *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder="e.g. Abebe Bikila"
+                          className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-mono uppercase text-slate-500 mb-1">
+                          Email Address *
+                        </label>
+                        <input
+                          type="email"
+                          required
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="you@example.com"
+                          className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-mono uppercase text-slate-500 mb-1">
+                          Phone Number *
+                        </label>
+                        <input
+                          type="tel"
+                          required
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          placeholder="+251 9XX XXX XXX"
+                          className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-mono uppercase text-slate-500 mb-1">
+                          City
+                        </label>
+                        <input
+                          type="text"
+                          value={city}
+                          onChange={(e) => setCity(e.target.value)}
+                          placeholder="Addis Ababa"
+                          className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Interactive Skill Level Pills */}
+                    <div>
+                      <label className="block text-xs font-mono uppercase text-slate-500 mb-2">
+                        Current Skill Level
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {[
+                          'Absolute Beginner',
+                          'Beginner (Some HTML/CSS)',
+                          'Intermediate',
+                        ].map((level) => {
+                          const active = experienceLevel === level;
+                          return (
+                            <button
+                              key={level}
+                              type="button"
+                              onClick={() => setExperienceLevel(level)}
+                              className={`rounded-xl border px-3 py-2 text-xs font-medium transition-all cursor-pointer ${
+                                active
+                                  ? 'border-blue-600 bg-blue-600 text-white shadow-sm'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300'
+                              }`}
+                            >
+                              {level}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-mono uppercase text-slate-500 mb-1">
+                        Learning Goal (Optional)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={motivation}
+                        onChange={(e) => setMotivation(e.target.value)}
+                        placeholder="What do you hope to build or achieve?"
+                        className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
+                      />
+                    </div>
+
+                    <label className="flex items-start gap-2.5 text-xs text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        required
+                        checked={consentAccepted}
+                        onChange={(e) => setConsentAccepted(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        I agree to QineSystems Academy&apos;s registration policies and{' '}
+                        <Link to="/privacy" className="text-blue-600 underline">
+                          Privacy Policy
+                        </Link>
+                        .
+                      </span>
+                    </label>
+
+                    <button
+                      type="submit"
+                      disabled={regSubmitting || openCourses.length === 0}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-3.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer disabled:opacity-60 transition-colors"
+                    >
+                      {regSubmitting ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Submitting Application...
+                        </>
+                      ) : (
+                        'Submit Professional Application'
+                      )}
+                    </button>
+                  </form>
+                )}
+              </div>
+
+              {/* Application Status & Payment Receipt Submission */}
+              <div className="lg:col-span-5 space-y-6">
+                <div className="rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-5">
+                  <div>
+                    <p className="font-mono text-xs uppercase tracking-wider text-blue-600 font-semibold">
+                      Step 2 · Application Status &amp; Payment
+                    </p>
+                    <h3 className="mt-1 font-display text-xl font-bold text-slate-900">
+                      Track Application &amp; Submit Receipt
+                    </h3>
+                    <p className="mt-1 text-xs text-slate-600">
+                      Enter your reference code (e.g.{' '}
+                      <button
+                        type="button"
+                        onClick={() => setLookupRef('QSA-APP-2026-101')}
+                        className="font-mono text-blue-600 underline cursor-pointer"
+                      >
+                        QSA-APP-2026-101
+                      </button>
+                      ) to check status or submit payment proof.
+                    </p>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={lookupRef}
+                    onChange={(e) => {
+                      setLookupRef(e.target.value);
+                      setReceiptSaved(false);
+                      setReceiptError(null);
+                    }}
+                    placeholder="Application Reference (QSA-APP-2026-XXX)"
+                    className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-mono focus:border-blue-500 focus:outline-none"
+                  />
 
                 {trackedApplication ? (
                   <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5 space-y-4">
@@ -1845,67 +2077,147 @@ export const AcademyPage: React.FC = () => {
                         <p className="text-xs font-semibold text-slate-900">
                           Official Payment Instructions &amp; Receipt Submission
                         </p>
-                        <div className="space-y-1.5 text-[11px] text-slate-600">
-                          {paymentMethods
-                            .filter((pm) => pm.active)
-                            .map((pm) => (
-                              <div
-                                key={pm.id}
-                                className="rounded-lg bg-white border border-slate-200 px-2.5 py-2"
-                              >
-                                <p className="font-semibold text-slate-800">{pm.name}</p>
-                                <p>
-                                  Account: <span className="font-mono font-semibold">{pm.accountNumber}</span>{' '}
-                                  ({pm.accountName})
-                                </p>
-                                {pm.instructions && (
-                                  <p className="text-[10px] text-slate-500 mt-0.5">{pm.instructions}</p>
-                                )}
-                              </div>
-                            ))}
-                          <p className="text-[10px] text-slate-500">
-                            Payment is verified manually by Academy administrators.
-                          </p>
+
+                        {/* Payment Method Selector */}
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] font-mono uppercase text-slate-500">
+                            1. Select Payment Method
+                          </label>
+                          <div className="flex flex-wrap gap-1.5">
+                            {activePaymentMethods.map((pm) => {
+                              const active = selectedPaymentMethod?.id === pm.id;
+                              return (
+                                <button
+                                  key={pm.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setReceiptMethod(pm.name);
+                                    setCopiedAccount(false);
+                                  }}
+                                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-all cursor-pointer ${
+                                    active
+                                      ? 'border-blue-600 bg-blue-600 text-white shadow-sm'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                                  }`}
+                                >
+                                  {pm.name}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
-                        <select
-                          value={receiptMethod}
-                          onChange={(e) => setReceiptMethod(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
-                        >
-                          {paymentMethods
-                            .filter((pm) => pm.active)
-                            .map((pm) => (
-                              <option key={pm.id} value={pm.name}>
-                                {pm.name}
-                              </option>
-                            ))}
-                        </select>
+
+                        {/* Selected Payment Method Details Only */}
+                        {selectedPaymentMethod && (
+                          <div className="rounded-xl bg-white border border-blue-200 p-3 space-y-1.5 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="font-semibold text-slate-900">
+                                {selectedPaymentMethod.name}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(selectedPaymentMethod.accountNumber);
+                                  setCopiedAccount(true);
+                                  setTimeout(() => setCopiedAccount(false), 2000);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                              >
+                                {copiedAccount ? (
+                                  <>
+                                    <Check className="h-3 w-3 text-emerald-600" /> Copied
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3 w-3" /> Copy Account
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                            <p className="text-slate-700">
+                              Account:{' '}
+                              <span className="font-mono font-bold text-slate-900">
+                                {selectedPaymentMethod.accountNumber}
+                              </span>{' '}
+                              <span className="text-slate-500">
+                                ({selectedPaymentMethod.accountName})
+                              </span>
+                            </p>
+                            {selectedPaymentMethod.instructions && (
+                              <p className="text-[11px] text-slate-600 leading-relaxed">
+                                {selectedPaymentMethod.instructions}
+                              </p>
+                            )}
+                            <p className="text-[10px] text-slate-400">
+                              Payment is verified manually by Academy administrators.
+                            </p>
+                          </div>
+                        )}
+
+                        {receiptError && (
+                          <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
+                            <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                            <span>{receiptError}</span>
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-2">
+                          <label className="flex-1 flex items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-white px-3 py-2 text-xs text-slate-600 cursor-pointer hover:border-blue-400">
+                            <Upload className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+                            <span className="truncate">
+                              {receiptFileName || 'Attach Payment Receipt (PDF/Image) *'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*,.pdf"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0] || null;
+                                setReceiptFile(file);
+                                setReceiptFileName(file?.name || '');
+                                setReceiptError(null);
+                              }}
+                            />
+                          </label>
+                          {receiptFileName && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReceiptFile(null);
+                                setReceiptFileName('');
+                              }}
+                              aria-label="Remove attached file"
+                              className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 hover:text-rose-600 cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+
                         <input
                           type="text"
-                          required
                           value={receiptRef}
-                          onChange={(e) => setReceiptRef(e.target.value)}
-                          placeholder="Transaction Reference *"
-                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                          onChange={(e) => {
+                            setReceiptRef(e.target.value);
+                            setReceiptError(null);
+                          }}
+                          placeholder="Transaction Reference (Optional)"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:border-blue-500 focus:outline-none"
                         />
-                        <label className="flex items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-white px-3 py-2 text-xs text-slate-600 cursor-pointer">
-                          <Upload className="h-3.5 w-3.5 text-blue-600" />
-                          <span>{receiptFileName || 'Attach Payment Receipt (PDF/Image)'}</span>
-                          <input
-                            type="file"
-                            className="hidden"
-                            onChange={(e) => {
-                              const file = e.target.files?.[0] || null;
-                              setReceiptFile(file);
-                              setReceiptFileName(file?.name || '');
-                            }}
-                          />
-                        </label>
+
                         <button
                           type="submit"
-                          className="w-full rounded-lg bg-slate-900 py-2 text-xs font-semibold text-white hover:bg-blue-600 cursor-pointer"
+                          disabled={receiptSubmitting}
+                          className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 py-2.5 text-xs font-semibold text-white hover:bg-blue-600 cursor-pointer disabled:opacity-60 transition-colors"
                         >
-                          Submit Payment Receipt for Review
+                          {receiptSubmitting ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              Submitting Receipt...
+                            </>
+                          ) : (
+                            'Submit Payment Receipt for Review'
+                          )}
                         </button>
                         {receiptSaved && (
                           <p className="text-xs text-emerald-700 font-medium">
@@ -1920,6 +2232,7 @@ export const AcademyPage: React.FC = () => {
                     No application found matching "{lookupRef}".
                   </p>
                 ) : null}
+                </div>
               </div>
             </div>
           </div>
